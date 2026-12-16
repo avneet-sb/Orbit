@@ -50,6 +50,23 @@ export class ApiError extends Error {
   }
 }
 
+async function parseApiError(res: Response, fallbackPrefix: string): Promise<ApiError> {
+  let message = `${fallbackPrefix} (${res.status})`;
+  let code: string | undefined;
+  try {
+    const data = await res.json();
+    if (typeof data?.detail === "string") {
+      message = data.detail;
+    } else if (data?.detail && typeof data.detail === "object") {
+      message = data.detail.message ?? message;
+      code = data.detail.code;
+    }
+  } catch {
+    // Ignore non-JSON error bodies
+  }
+  return new ApiError(message, res.status, code);
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
@@ -61,20 +78,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   });
 
   if (!res.ok) {
-    let message = `Request failed (${res.status})`;
-    let code: string | undefined;
-    try {
-      const data = await res.json();
-      if (typeof data?.detail === "string") {
-        message = data.detail;
-      } else if (data?.detail && typeof data.detail === "object") {
-        message = data.detail.message ?? message;
-        code = data.detail.code;
-      }
-    } catch {
-      // Ignore non-JSON error bodies
-    }
-    throw new ApiError(message, res.status, code);
+    throw await parseApiError(res, "Request failed");
   }
 
   return (await res.json()) as T;
@@ -600,20 +604,7 @@ export async function uploadKnowledgeDocument(formData: FormData): Promise<Knowl
   });
 
   if (!res.ok) {
-    let message = `Upload failed (${res.status})`;
-    let code: string | undefined;
-    try {
-      const data = await res.json();
-      if (typeof data?.detail === "string") {
-        message = data.detail;
-      } else if (data?.detail && typeof data.detail === "object") {
-        message = data.detail.message ?? message;
-        code = data.detail.code;
-      }
-    } catch {
-      // Ignore non-JSON error bodies
-    }
-    throw new ApiError(message, res.status, code);
+    throw await parseApiError(res, "Upload failed");
   }
 
   return (await res.json()) as KnowledgeDocumentDetail;

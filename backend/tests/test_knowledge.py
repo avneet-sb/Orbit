@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.acme_seed import TESTER_PERSONA_PASSWORD
-from app.db.models import AuditEvent, Document
+from app.db.models import AuditEvent, Document, Permission, User, UserPermissionOverride
 from app.db.seed import seed_baseline_data
 from app.db.session import get_db
 from app.main import app
@@ -204,10 +204,43 @@ def test_document_creation_and_upload_authorization(
     )
     assert hr_write.status_code == 403
 
-    # Unsupported file extension is rejected with 400
+    # Bad extension rejected
     bad_ext = client.post(
         "/api/knowledge/documents/upload",
         data={"title": "Bad File", "category": "engineering", "visibility": "DEPARTMENT"},
         files={"file": ("script.sh", b"#!/bin/sh", "text/plain")},
     )
     assert bad_ext.status_code == 400
+
+
+def test_explicit_deny_override_and_read_audit_event(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    # Seeded HR Admin has kb.document:read:hr; verify DENY override blocks read even if role grants it
+    hr_user = db_session.scalar(select(User).where(User.email == "marcus.chen@acme.test"))
+    hr_perm = db_session.scalar(select(Permission).where(Permission.code == "kb.document:read:hr"))
+    hr_doc = db_session.scalar(select(Document).where(Document.slug == "hr-compensation-bands-2026"))
+    company_doc = db_session.scalar(select(Document).where(Document.slug == "acme-employee-handbook"))
+    assert hr_user is not None and hr_perm is not None and hr_doc is not None and company_doc is not None
+
+    db_session.add(
+        UserPermissionOverride(
+            user_id=hr_user.id,
+            permission_id=hr_perm.id,
+            effect="DENY",
+            reason="Test explicit deny override",
+            granted_by_user_id=hr_user.id,
+        )
+    )
+    db_session.flush()
+
+    _login(client, "marcus.chen@acme.test")
+    assert client.get(f"/api/knowledge/documents/{hr_doc.id}").status_code == 403
+
+    # Authorized company doc read emits kb.document.read audit event
+    assert client.get(f"/api/knowledge/documents/{company_doc.id}").status_code == 200
+    read_events = db_session.scalars(
+        select(AuditEvent).where(AuditEvent.event_type == "kb.document.read")
+    ).all()
+    assert any(e.resource_id == str(company_doc.id) for e in read_events)

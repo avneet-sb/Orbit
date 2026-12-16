@@ -54,4 +54,3 @@ class KnowledgeDocumentCreateRequest(BaseModel):
     visibility: str = Field(default="DEPARTMENT", min_length=1, max_length=32)
     department_code: str | None = Field(default=None, max_length=32)
     content: str = Field(min_length=1)
-    slug: str | None = Field(default=None, max_length=128)

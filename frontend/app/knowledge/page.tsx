@@ -23,6 +23,24 @@ const VISIBILITY_LABELS: Record<string, string> = {
   ROLE_RESTRICTED: "Role Restricted",
 };
 
+const CONTROL_STYLE = {
+  height: "40px",
+  padding: "0 12px",
+  borderRadius: "var(--rounded-md)",
+  border: "1px solid var(--color-hairline-strong)",
+  backgroundColor: "var(--color-surface-card)",
+  color: "var(--color-ink)",
+  fontSize: "14px",
+} as const;
+
+const SECTION_LABEL_STYLE = {
+  fontSize: "11px",
+  fontWeight: 600,
+  letterSpacing: "0.88px",
+  textTransform: "uppercase" as const,
+  color: "var(--color-muted)",
+} as const;
+
 function formatDate(iso: string): string {
   try {
     return new Date(iso).toLocaleDateString("en-US", {
@@ -45,10 +63,10 @@ function VisibilityBadge({ visibility }: { visibility: string }) {
         padding: "2px 8px",
         borderRadius: "var(--rounded-pill)",
         border: `1px solid ${
-          isRestricted ? "var(--color-primary)" : "var(--color-hairline-strong)"
+          isRestricted ? "var(--color-hairline-strong)" : "var(--color-hairline)"
         }`,
-        backgroundColor: isRestricted ? "rgba(245, 78, 0, 0.08)" : "var(--color-canvas-soft)",
-        color: isRestricted ? "var(--color-primary)" : "var(--color-body)",
+        backgroundColor: isRestricted ? "var(--color-surface-strong)" : "var(--color-canvas-soft)",
+        color: isRestricted ? "var(--color-ink)" : "var(--color-body)",
         whiteSpace: "nowrap",
       }}
     >
@@ -68,17 +86,7 @@ function MetadataCell({
 }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-      <span
-        style={{
-          fontSize: "11px",
-          fontWeight: 600,
-          letterSpacing: "0.88px",
-          textTransform: "uppercase",
-          color: "var(--color-muted)",
-        }}
-      >
-        {label}
-      </span>
+      <span style={SECTION_LABEL_STYLE}>{label}</span>
       <span
         className={mono ? "mono" : undefined}
         style={{ fontSize: "13px", color: "var(--color-ink)" }}
@@ -389,15 +397,7 @@ function KnowledgeWorkspace({ user }: { user: UserIdentity }) {
                       ? "Defaults to filename"
                       : "e.g. ENG Release Checklist"
                   }
-                  style={{
-                    height: "38px",
-                    padding: "0 12px",
-                    borderRadius: "var(--rounded-md)",
-                    border: "1px solid var(--color-hairline-strong)",
-                    backgroundColor: "var(--color-canvas-soft)",
-                    color: "var(--color-ink)",
-                    fontSize: "14px",
-                  }}
+                  style={CONTROL_STYLE}
                 />
               </label>
 
@@ -409,15 +409,7 @@ function KnowledgeWorkspace({ user }: { user: UserIdentity }) {
                   onChange={(e) => setFormCategory(e.target.value)}
                   required
                   placeholder="engineering, policy, hr..."
-                  style={{
-                    height: "38px",
-                    padding: "0 12px",
-                    borderRadius: "var(--rounded-md)",
-                    border: "1px solid var(--color-hairline-strong)",
-                    backgroundColor: "var(--color-canvas-soft)",
-                    color: "var(--color-ink)",
-                    fontSize: "14px",
-                  }}
+                  style={CONTROL_STYLE}
                 />
               </label>
 
@@ -426,15 +418,7 @@ function KnowledgeWorkspace({ user }: { user: UserIdentity }) {
                 <select
                   value={formVisibility}
                   onChange={(e) => setFormVisibility(e.target.value)}
-                  style={{
-                    height: "38px",
-                    padding: "0 10px",
-                    borderRadius: "var(--rounded-md)",
-                    border: "1px solid var(--color-hairline-strong)",
-                    backgroundColor: "var(--color-canvas-soft)",
-                    color: "var(--color-ink)",
-                    fontSize: "14px",
-                  }}
+                  style={CONTROL_STYLE}
                 >
                   {writableVisibilities.map((v) => (
                     <option key={v} value={v}>
@@ -450,15 +434,7 @@ function KnowledgeWorkspace({ user }: { user: UserIdentity }) {
                   <select
                     value={formDeptCode}
                     onChange={(e) => setFormDeptCode(e.target.value)}
-                    style={{
-                      height: "38px",
-                      padding: "0 10px",
-                      borderRadius: "var(--rounded-md)",
-                      border: "1px solid var(--color-hairline-strong)",
-                      backgroundColor: "var(--color-canvas-soft)",
-                      color: "var(--color-ink)",
-                      fontSize: "14px",
-                    }}
+                    style={CONTROL_STYLE}
                   >
                     <option value="">Company-wide (No Dept)</option>
                     {departments.map((d) => (
@@ -473,13 +449,10 @@ function KnowledgeWorkspace({ user }: { user: UserIdentity }) {
                     value={user.department ? `${user.department.name} (${user.department.code})` : "None"}
                     disabled
                     style={{
-                      height: "38px",
-                      padding: "0 12px",
-                      borderRadius: "var(--rounded-md)",
+                      ...CONTROL_STYLE,
                       border: "1px solid var(--color-hairline)",
                       backgroundColor: "var(--color-canvas)",
                       color: "var(--color-muted)",
-                      fontSize: "14px",
                     }}
                   />
                 )}
@@ -549,7 +522,7 @@ function KnowledgeWorkspace({ user }: { user: UserIdentity }) {
                 type="button"
                 onClick={() => setShowAuthorPanel(false)}
                 style={{
-                  height: "38px",
+                  height: "40px",
                   padding: "0 16px",
                   borderRadius: "var(--rounded-md)",
                   border: "1px solid var(--color-hairline-strong)",
@@ -565,7 +538,7 @@ function KnowledgeWorkspace({ user }: { user: UserIdentity }) {
                 type="submit"
                 disabled={submitting}
                 style={{
-                  height: "38px",
+                  height: "40px",
                   padding: "0 18px",
                   borderRadius: "var(--rounded-md)",
                   border: "none",
@@ -603,30 +576,14 @@ function KnowledgeWorkspace({ user }: { user: UserIdentity }) {
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder="Search policies, runbooks, keywords..."
           aria-label="Search Knowledge Base"
-          style={{
-            height: "38px",
-            padding: "0 12px",
-            borderRadius: "var(--rounded-md)",
-            border: "1px solid var(--color-hairline-strong)",
-            backgroundColor: "var(--color-canvas-soft)",
-            color: "var(--color-ink)",
-            fontSize: "14px",
-          }}
+          style={CONTROL_STYLE}
         />
 
         <select
           value={categoryFilter}
           onChange={(e) => setCategoryFilter(e.target.value)}
           aria-label="Filter by category"
-          style={{
-            height: "38px",
-            padding: "0 10px",
-            borderRadius: "var(--rounded-md)",
-            border: "1px solid var(--color-hairline-strong)",
-            backgroundColor: "var(--color-canvas-soft)",
-            color: "var(--color-ink)",
-            fontSize: "14px",
-          }}
+          style={CONTROL_STYLE}
         >
           <option value="">All categories</option>
           {categories.map((cat) => (
@@ -640,15 +597,7 @@ function KnowledgeWorkspace({ user }: { user: UserIdentity }) {
           value={visibilityFilter}
           onChange={(e) => setVisibilityFilter(e.target.value)}
           aria-label="Filter by visibility"
-          style={{
-            height: "38px",
-            padding: "0 10px",
-            borderRadius: "var(--rounded-md)",
-            border: "1px solid var(--color-hairline-strong)",
-            backgroundColor: "var(--color-canvas-soft)",
-            color: "var(--color-ink)",
-            fontSize: "14px",
-          }}
+          style={CONTROL_STYLE}
         >
           <option value="">All permitted scopes</option>
           {Object.entries(VISIBILITY_LABELS).map(([key, label]) => (
@@ -662,15 +611,7 @@ function KnowledgeWorkspace({ user }: { user: UserIdentity }) {
           value={departmentFilter}
           onChange={(e) => setDepartmentFilter(e.target.value)}
           aria-label="Filter by department"
-          style={{
-            height: "38px",
-            padding: "0 10px",
-            borderRadius: "var(--rounded-md)",
-            border: "1px solid var(--color-hairline-strong)",
-            backgroundColor: "var(--color-canvas-soft)",
-            color: "var(--color-ink)",
-            fontSize: "14px",
-          }}
+          style={CONTROL_STYLE}
         >
           <option value="">All departments</option>
           {departments.map((dept) => (
@@ -763,7 +704,7 @@ function KnowledgeWorkspace({ user }: { user: UserIdentity }) {
                       border: "none",
                       borderBottom: "1px solid var(--color-hairline-soft)",
                       borderLeft: isSelected
-                        ? "3px solid var(--color-primary)"
+                        ? "3px solid var(--color-ink)"
                         : "3px solid transparent",
                       backgroundColor: isSelected
                         ? "var(--color-canvas-soft)"

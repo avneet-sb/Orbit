@@ -49,8 +49,9 @@ def normalize_visibility(raw: str) -> str:
     return canonical
 
 
-def _is_super_admin(identity: UserIdentityResponse) -> bool:
-    return "Super Admin" in identity.roles
+def _has_org_wide_kb_access(identity: UserIdentityResponse) -> bool:
+    """Check org-wide administrative read access via permission (respects DENY overrides)."""
+    return has_permission(identity, "admin.user:read:all")
 
 
 def _writable_visibilities(identity: UserIdentityResponse) -> list[str]:
@@ -107,12 +108,15 @@ def _to_document_detail(doc: Document) -> KnowledgeDocumentDetail:
 
 def _permitted_visibility_filter(identity: UserIdentityResponse):
     """Build a SQLAlchemy filter matching only documents the actor is permitted to read."""
-    if _is_super_admin(identity):
-        return Document.id.isnot(None)
+    if not has_permission(identity, "kb.document:read:company"):
+        return Document.id.is_(None)
 
+    has_org_wide = _has_org_wide_kb_access(identity)
     clauses = [Document.visibility == "COMPANY"]
 
-    if identity.department is not None:
+    if has_org_wide:
+        clauses.append(Document.visibility == "DEPARTMENT")
+    elif identity.department is not None:
         clauses.append(
             and_(
                 Document.visibility == "DEPARTMENT",
@@ -127,7 +131,9 @@ def _permitted_visibility_filter(identity: UserIdentityResponse):
         clauses.append(Document.visibility == "IT_RESTRICTED")
 
     if has_permission(identity, "kb.document:write:department"):
-        if identity.department is not None:
+        if has_org_wide:
+            clauses.append(Document.visibility == "ROLE_RESTRICTED")
+        elif identity.department is not None:
             clauses.append(
                 and_(
                     Document.visibility == "ROLE_RESTRICTED",
@@ -153,13 +159,14 @@ def can_read_document(identity: UserIdentityResponse, doc: Document) -> tuple[bo
     if not has_permission(identity, "kb.document:read:company"):
         return False, "missing_kb_read_permission"
 
-    if _is_super_admin(identity):
-        return True, "super_admin"
+    has_org_wide = _has_org_wide_kb_access(identity)
 
     if doc.visibility == "COMPANY":
         return True, "company_scope"
 
     if doc.visibility == "DEPARTMENT":
+        if has_org_wide:
+            return True, "org_wide_admin"
         if (
             identity.department is not None
             and doc.department_id is not None
@@ -180,8 +187,10 @@ def can_read_document(identity: UserIdentityResponse, doc: Document) -> tuple[bo
 
     if doc.visibility == "ROLE_RESTRICTED":
         if has_permission(identity, "kb.document:write:department"):
-            if doc.department_id is None or (
-                identity.department is not None and doc.department_id == identity.department.id
+            if (
+                has_org_wide
+                or doc.department_id is None
+                or (identity.department is not None and doc.department_id == identity.department.id)
             ):
                 return True, "role_scope"
         return False, "role_scope_mismatch"
@@ -259,6 +268,36 @@ def list_knowledge_documents(
     )
 
 
+def _audit_denial(
+    db: Session,
+    *,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str | None,
+    action: str,
+    resource_id: str | None,
+    reason: str,
+    metadata: dict,
+) -> None:
+    record_audit_event(
+        db,
+        event_type="authz.denied",
+        actor_type="user",
+        actor_id=str(identity.id),
+        authenticated_user_id=identity.id,
+        effective_role=identity.roles[0] if identity.roles else None,
+        session_id=session_id,
+        action=action,
+        outcome="denied",
+        authorization_decision="deny",
+        resource_type="kb.document",
+        resource_id=resource_id,
+        correlation_id=correlation_id,
+        metadata={"reason": reason, **metadata},
+    )
+    db.commit()
+
+
 def get_knowledge_document(
     db: Session,
     *,
@@ -278,28 +317,35 @@ def get_knowledge_document(
 
     allowed, reason = can_read_document(identity, doc)
     if not allowed:
-        record_audit_event(
+        _audit_denial(
             db,
-            event_type="authz.denied",
-            actor_type="user",
-            actor_id=str(identity.id),
-            authenticated_user_id=identity.id,
-            effective_role=identity.roles[0] if identity.roles else None,
+            identity=identity,
             session_id=session_id,
-            action="kb.document:read",
-            outcome="denied",
-            authorization_decision="deny",
-            resource_type="kb.document",
-            resource_id=str(doc.id),
             correlation_id=correlation_id,
-            metadata={
-                "slug": doc.slug,
-                "visibility": doc.visibility,
-                "reason": reason,
-            },
+            action="kb.document:read",
+            resource_id=str(doc.id),
+            reason=reason,
+            metadata={"slug": doc.slug, "visibility": doc.visibility},
         )
-        db.commit()
         raise KnowledgeForbiddenError("You are not authorized to access this document.")
+
+    record_audit_event(
+        db,
+        event_type="kb.document.read",
+        actor_type="user",
+        actor_id=str(identity.id),
+        authenticated_user_id=identity.id,
+        effective_role=identity.roles[0] if identity.roles else None,
+        session_id=session_id,
+        action="kb.document:read",
+        outcome="success",
+        authorization_decision="allow",
+        resource_type="kb.document",
+        resource_id=str(doc.id),
+        correlation_id=correlation_id,
+        metadata={"slug": doc.slug, "visibility": doc.visibility, "reason": reason},
+    )
+    db.commit()
 
     return _to_document_detail(doc)
 
@@ -315,34 +361,6 @@ def _generate_unique_slug(db: Session, raw_slug_or_title: str) -> str:
         candidate = f"{base}-{suffix}"
         suffix += 1
     return candidate
-
-
-def _audit_write_denial(
-    db: Session,
-    *,
-    identity: UserIdentityResponse,
-    session_id: uuid.UUID | None,
-    correlation_id: str | None,
-    reason: str,
-    metadata: dict,
-) -> None:
-    record_audit_event(
-        db,
-        event_type="authz.denied",
-        actor_type="user",
-        actor_id=str(identity.id),
-        authenticated_user_id=identity.id,
-        effective_role=identity.roles[0] if identity.roles else None,
-        session_id=session_id,
-        action="kb.document:write:department",
-        outcome="denied",
-        authorization_decision="deny",
-        resource_type="kb.document",
-        resource_id=None,
-        correlation_id=correlation_id,
-        metadata={"reason": reason, **metadata},
-    )
-    db.commit()
 
 
 def create_knowledge_document(
@@ -363,22 +381,26 @@ def create_knowledge_document(
 
     # Enforce restricted visibility write permissions
     if canonical_vis == "HR_RESTRICTED" and not has_permission(identity, "kb.document:read:hr"):
-        _audit_write_denial(
+        _audit_denial(
             db,
             identity=identity,
             session_id=session_id,
             correlation_id=correlation_id,
+            action="kb.document:write:department",
+            resource_id=None,
             reason="missing_hr_permission_for_hr_restricted",
             metadata={"visibility": canonical_vis},
         )
         raise KnowledgeForbiddenError("HR Admin or Super Admin permission required for HR_RESTRICTED documents.")
 
     if canonical_vis == "IT_RESTRICTED" and not has_permission(identity, "kb.document:read:it"):
-        _audit_write_denial(
+        _audit_denial(
             db,
             identity=identity,
             session_id=session_id,
             correlation_id=correlation_id,
+            action="kb.document:write:department",
+            resource_id=None,
             reason="missing_it_permission_for_it_restricted",
             metadata={"visibility": canonical_vis},
         )
@@ -394,13 +416,15 @@ def create_knowledge_document(
     elif identity.department is not None:
         target_dept = db.scalar(select(Department).where(Department.id == identity.department.id))
 
-    if not _is_super_admin(identity):
+    if not _has_org_wide_kb_access(identity):
         if target_dept is None:
-            _audit_write_denial(
+            _audit_denial(
                 db,
                 identity=identity,
                 session_id=session_id,
                 correlation_id=correlation_id,
+                action="kb.document:write:department",
+                resource_id=None,
                 reason="missing_actor_department",
                 metadata={"visibility": canonical_vis},
             )
@@ -413,17 +437,19 @@ def create_knowledge_document(
             resource_department_code=target_dept.code,
         )
         if not decision.allowed:
-            _audit_write_denial(
+            _audit_denial(
                 db,
                 identity=identity,
                 session_id=session_id,
                 correlation_id=correlation_id,
+                action="kb.document:write:department",
+                resource_id=None,
                 reason=decision.reason,
                 metadata={"requested_department": target_dept.code},
             )
             raise KnowledgeForbiddenError("You may only create documents within your own department.")
 
-    slug = _generate_unique_slug(db, payload.slug or title)
+    slug = _generate_unique_slug(db, title)
     doc = Document(
         slug=slug,
         title=title,
