@@ -100,5 +100,5 @@ Environment variables (`ORBIT_BOOTSTRAP_ADMIN_*` and `ORBIT_BOOTSTRAP_DEV_*`) ar
 
 ## 3. Planned & Deferred Functionality
 
-- **Planned (Phase 2–3):** Company seed data, Knowledge Base/Email/Tasks/IT Service Desk/Directory modules, Ollama provider, Orchestrator, specialist agents, tool registry, and approval workflows.
+- **Planned (Phase 2–3):** Knowledge Base/Email/Tasks/IT Service Desk modules, Ollama provider, Orchestrator, specialist agents, tool registry, and approval workflows.
 - **Deferred (Post-Initial-Release):** Automated risk validation engine (`Scenario`, `ScenarioEvaluation`, `EvidenceRecord`).

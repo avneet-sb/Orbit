@@ -96,6 +96,16 @@ def list_directory_departments(db: Session) -> DirectoryDepartmentsResponse:
     )
 
 
+def _employee_profile_load_options() -> tuple:
+    """Shared SQLAlchemy eager-loading options for EmployeeProfile queries."""
+    return (
+        selectinload(EmployeeProfile.user),
+        selectinload(EmployeeProfile.department),
+        selectinload(EmployeeProfile.manager).selectinload(EmployeeProfile.user),
+        selectinload(EmployeeProfile.manager).selectinload(EmployeeProfile.department),
+    )
+
+
 def list_directory_employees(
     db: Session,
     *,
@@ -108,12 +118,7 @@ def list_directory_employees(
         select(EmployeeProfile)
         .join(EmployeeProfile.user)
         .join(EmployeeProfile.department)
-        .options(
-            selectinload(EmployeeProfile.user),
-            selectinload(EmployeeProfile.department),
-            selectinload(EmployeeProfile.manager).selectinload(EmployeeProfile.user),
-            selectinload(EmployeeProfile.manager).selectinload(EmployeeProfile.department),
-        )
+        .options(*_employee_profile_load_options())
         .order_by(EmployeeProfile.employee_code.asc())
     )
 
@@ -168,12 +173,7 @@ def get_directory_employee(
     """Fetch a single employee directory profile with org relationships and scoped HR fields."""
     profile = db.scalar(
         select(EmployeeProfile)
-        .options(
-            selectinload(EmployeeProfile.user),
-            selectinload(EmployeeProfile.department),
-            selectinload(EmployeeProfile.manager).selectinload(EmployeeProfile.user),
-            selectinload(EmployeeProfile.manager).selectinload(EmployeeProfile.department),
-        )
+        .options(*_employee_profile_load_options())
         .where(EmployeeProfile.id == employee_id)
     )
     if profile is None:

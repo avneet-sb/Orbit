@@ -13,6 +13,34 @@ import {
   UserIdentity,
 } from "@/lib/api";
 
+function KeyValueRow({
+  label,
+  value,
+  mono = false,
+  strong = false,
+}: {
+  label: string;
+  value: string;
+  mono?: boolean;
+  strong?: boolean;
+}) {
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: "12px" }}>
+      <span style={{ color: "var(--color-muted)" }}>{label}</span>
+      <span
+        className={mono ? "mono" : undefined}
+        style={{
+          color: "var(--color-ink)",
+          fontWeight: strong ? 500 : 400,
+          textAlign: "right",
+        }}
+      >
+        {value}
+      </span>
+    </div>
+  );
+}
+
 function DirectoryWorkspace({ user }: { user: UserIdentity }) {
   const [departments, setDepartments] = useState<DirectoryDepartmentSummary[]>([]);
   const [employees, setEmployees] = useState<DirectoryEmployeeSummary[]>([]);
@@ -143,7 +171,8 @@ function DirectoryWorkspace({ user }: { user: UserIdentity }) {
               fontWeight: 600,
               letterSpacing: "0.88px",
               textTransform: "uppercase",
-              backgroundColor: canReadHr ? "#eef7f3" : "var(--color-surface-strong)",
+              backgroundColor: canReadHr ? "var(--color-canvas-soft)" : "var(--color-surface-strong)",
+              border: canReadHr ? "1px solid var(--color-semantic-success)" : "1px solid transparent",
               color: canReadHr ? "var(--color-semantic-success)" : "var(--color-ink)",
               padding: "4px 10px",
               borderRadius: "var(--rounded-pill)",
@@ -169,12 +198,12 @@ function DirectoryWorkspace({ user }: { user: UserIdentity }) {
             aria-label="Search employees"
             style={{
               flex: "1 1 280px",
-              height: "40px",
-              padding: "8px 12px",
+              height: "44px",
+              padding: "12px 16px",
               backgroundColor: "var(--color-surface-card)",
               border: "1px solid var(--color-hairline)",
               borderRadius: "var(--rounded-md)",
-              fontSize: "14px",
+              fontSize: "16px",
               color: "var(--color-ink)",
             }}
           />
@@ -184,12 +213,12 @@ function DirectoryWorkspace({ user }: { user: UserIdentity }) {
             aria-label="Filter by department"
             style={{
               minWidth: "220px",
-              height: "40px",
-              padding: "8px 12px",
+              height: "44px",
+              padding: "12px 16px",
               backgroundColor: "var(--color-surface-card)",
               border: "1px solid var(--color-hairline)",
               borderRadius: "var(--rounded-md)",
-              fontSize: "14px",
+              fontSize: "16px",
               color: "var(--color-ink)",
             }}
           >
@@ -209,7 +238,7 @@ function DirectoryWorkspace({ user }: { user: UserIdentity }) {
               padding: "12px 14px",
               borderRadius: "var(--rounded-md)",
               border: "1px solid var(--color-semantic-error)",
-              backgroundColor: "#fdf3f5",
+              backgroundColor: "var(--color-canvas-soft)",
               color: "var(--color-semantic-error)",
               fontSize: "14px",
             }}
@@ -222,7 +251,7 @@ function DirectoryWorkspace({ user }: { user: UserIdentity }) {
       <section
         style={{
           display: "grid",
-          gridTemplateColumns: "minmax(0, 1.35fr) minmax(300px, 1fr)",
+          gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))",
           gap: "16px",
           alignItems: "start",
         }}
@@ -359,34 +388,11 @@ function DirectoryWorkspace({ user }: { user: UserIdentity }) {
               </div>
 
               <div style={{ display: "grid", gap: "10px", fontSize: "13px" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: "12px" }}>
-                  <span style={{ color: "var(--color-muted)" }}>Department</span>
-                  <span style={{ color: "var(--color-ink)", fontWeight: 500 }}>
-                    {selectedDetail.department.name}
-                  </span>
-                </div>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: "12px" }}>
-                  <span style={{ color: "var(--color-muted)" }}>Location</span>
-                  <span style={{ color: "var(--color-ink)" }}>{selectedDetail.location}</span>
-                </div>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: "12px" }}>
-                  <span style={{ color: "var(--color-muted)" }}>Phone Ext</span>
-                  <span className="mono" style={{ color: "var(--color-ink)" }}>
-                    {selectedDetail.phone_extension ?? "—"}
-                  </span>
-                </div>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: "12px" }}>
-                  <span style={{ color: "var(--color-muted)" }}>Employment Type</span>
-                  <span className="mono" style={{ color: "var(--color-ink)" }}>
-                    {selectedDetail.employment_type}
-                  </span>
-                </div>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: "12px" }}>
-                  <span style={{ color: "var(--color-muted)" }}>Start Date</span>
-                  <span className="mono" style={{ color: "var(--color-ink)" }}>
-                    {selectedDetail.start_date}
-                  </span>
-                </div>
+                <KeyValueRow label="Department" value={selectedDetail.department.name} strong />
+                <KeyValueRow label="Location" value={selectedDetail.location} />
+                <KeyValueRow label="Phone Ext" value={selectedDetail.phone_extension ?? "—"} mono />
+                <KeyValueRow label="Employment Type" value={selectedDetail.employment_type} mono />
+                <KeyValueRow label="Start Date" value={selectedDetail.start_date} mono />
               </div>
 
               <div
@@ -521,24 +527,21 @@ function DirectoryWorkspace({ user }: { user: UserIdentity }) {
                       fontSize: "13px",
                     }}
                   >
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: "12px" }}>
-                      <span style={{ color: "var(--color-muted)" }}>Salary Band</span>
-                      <span className="mono" style={{ color: "var(--color-ink)" }}>
-                        {selectedDetail.hr_record.salary_band ?? "—"}
-                      </span>
-                    </div>
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: "12px" }}>
-                      <span style={{ color: "var(--color-muted)" }}>Level / Comp Band</span>
-                      <span className="mono" style={{ color: "var(--color-ink)" }}>
-                        {selectedDetail.hr_record.compensation_band ?? "—"}
-                      </span>
-                    </div>
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: "12px" }}>
-                      <span style={{ color: "var(--color-muted)" }}>Performance Rating</span>
-                      <span style={{ color: "var(--color-ink)", fontWeight: 500 }}>
-                        {selectedDetail.hr_record.performance_rating ?? "—"}
-                      </span>
-                    </div>
+                    <KeyValueRow
+                      label="Salary Band"
+                      value={selectedDetail.hr_record.salary_band ?? "—"}
+                      mono
+                    />
+                    <KeyValueRow
+                      label="Level / Comp Band"
+                      value={selectedDetail.hr_record.compensation_band ?? "—"}
+                      mono
+                    />
+                    <KeyValueRow
+                      label="Performance Rating"
+                      value={selectedDetail.hr_record.performance_rating ?? "—"}
+                      strong
+                    />
                     <div>
                       <div style={{ color: "var(--color-muted)", fontSize: "12px" }}>Home Address</div>
                       <div style={{ color: "var(--color-ink)" }}>

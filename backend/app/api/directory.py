@@ -35,6 +35,18 @@ def get_departments(
     return list_directory_departments(db)
 
 
+def _resolve_hr_access(
+    request: Request,
+    ctx: AuthenticatedBusinessContext,
+    db: Session,
+    include_hr: bool,
+) -> bool:
+    """Enforce `hr.record:read:all` when explicitly requested and return effective HR access."""
+    if include_hr:
+        enforce_permission(request, ctx, db, "hr.record:read:all")
+    return has_permission(ctx.identity, "hr.record:read:all")
+
+
 @router.get("/employees", response_model=DirectoryEmployeeListResponse)
 def search_employees(
     request: Request,
@@ -45,10 +57,7 @@ def search_employees(
     db: Session = Depends(get_db),
 ) -> DirectoryEmployeeListResponse:
     """Search and filter Acme Technologies employees with server-side HR field filtering."""
-    if include_hr:
-        enforce_permission(request, ctx, db, "hr.record:read:all")
-
-    include_hr_fields = has_permission(ctx.identity, "hr.record:read:all")
+    include_hr_fields = _resolve_hr_access(request, ctx, db, include_hr)
     return list_directory_employees(
         db,
         q=q,
@@ -66,10 +75,7 @@ def get_employee_detail(
     db: Session = Depends(get_db),
 ) -> DirectoryEmployeeDetailResponse:
     """Fetch an employee profile, org relationships, and role-scoped HR fields."""
-    if include_hr:
-        enforce_permission(request, ctx, db, "hr.record:read:all")
-
-    include_hr_fields = has_permission(ctx.identity, "hr.record:read:all")
+    include_hr_fields = _resolve_hr_access(request, ctx, db, include_hr)
     return get_directory_employee(
         db,
         employee_id,
