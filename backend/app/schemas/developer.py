@@ -53,7 +53,11 @@ class DeveloperAuditEventItem(BaseModel):
     actor_id: str
     authenticated_user_id: uuid.UUID | None = None
     effective_role: str | None = None
+    agent_id: str | None = None
+    tool_id: str | None = None
+    conversation_id: uuid.UUID | None = None
     session_id: uuid.UUID | None = None
+    workflow_id: str | None = None
     correlation_id: str | None = None
     resource_type: str | None = None
     resource_id: str | None = None
@@ -112,4 +116,5 @@ class DeveloperConsoleOverviewResponse(BaseModel):
     environment: str
     health: HealthResponse
     user_counts: DeveloperUserCounts
+    active_testing_sessions: int
     recent_audit_count: int

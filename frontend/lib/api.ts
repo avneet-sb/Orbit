@@ -316,7 +316,11 @@ export interface DeveloperAuditEventItem {
   actor_id: string;
   authenticated_user_id: string | null;
   effective_role: string | null;
+  agent_id: string | null;
+  tool_id: string | null;
+  conversation_id: string | null;
   session_id: string | null;
+  workflow_id: string | null;
   correlation_id: string | null;
   resource_type: string | null;
   resource_id: string | null;
@@ -365,6 +369,7 @@ export interface DeveloperConsoleOverview {
   environment: string;
   health: HealthResponse;
   user_counts: DeveloperUserCounts;
+  active_testing_sessions: number;
   recent_audit_count: number;
 }
 
@@ -381,12 +386,6 @@ export function loginDeveloper(payload: {
 export function logoutDeveloper(): Promise<{ status: string }> {
   return requestJson<{ status: string }>("/api/developer/auth/logout", {
     method: "POST",
-  });
-}
-
-export function fetchCurrentDeveloper(): Promise<DeveloperIdentity> {
-  return requestJson<DeveloperIdentity>("/api/developer/auth/me", {
-    method: "GET",
   });
 }
 

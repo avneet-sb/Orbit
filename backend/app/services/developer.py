@@ -271,7 +271,11 @@ def list_developer_audit_events(
             actor_id=row.actor_id,
             authenticated_user_id=row.authenticated_user_id,
             effective_role=row.effective_role,
+            agent_id=row.agent_id,
+            tool_id=row.tool_id,
+            conversation_id=row.conversation_id,
             session_id=row.session_id,
+            workflow_id=row.workflow_id,
             correlation_id=row.correlation_id,
             resource_type=row.resource_type,
             resource_id=row.resource_id,
@@ -353,11 +357,25 @@ def build_developer_overview(
     """Build consolidated Developer Console operational overview."""
     settings = get_settings()
     users = db.scalars(select(User)).all()
+    now = utc_now()
+    active_testing_sessions = (
+        db.scalar(
+            select(func.count())
+            .select_from(SessionRecord)
+            .where(
+                SessionRecord.principal_type == "USER",
+                SessionRecord.revoked_at.is_(None),
+                SessionRecord.expires_at > now,
+            )
+        )
+        or 0
+    )
     recent_audit_count = db.scalar(select(func.count()).select_from(AuditEvent)) or 0
     return DeveloperConsoleOverviewResponse(
         developer=build_developer_identity(developer),
         environment=settings.orbit_env,
         health=get_health(),
         user_counts=_compute_user_counts(list(users)),
+        active_testing_sessions=active_testing_sessions,
         recent_audit_count=recent_audit_count,
     )

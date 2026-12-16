@@ -358,6 +358,7 @@ def test_developer_console_inspection_endpoints_and_redaction(
     assert overview_data["developer"]["username"] == "orbit-dev"
     assert "health" in overview_data
     assert "user_counts" in overview_data
+    assert isinstance(overview_data["active_testing_sessions"], int)
 
     # Ensure zero automated validation or exploit-scoring fields appear anywhere
     combined_text = (

@@ -24,44 +24,64 @@ export default function DeveloperConsolePage() {
   const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadConsole = useCallback(
-    async (actorType: string, outcome: string) => {
-      try {
-        const [ov, au, us] = await Promise.all([
-          fetchDeveloperOverview(),
-          fetchDeveloperAuditEvents({
-            limit: 40,
-            actor_type: actorType || undefined,
-            outcome: outcome || undefined,
-          }),
-          fetchDeveloperUsers(),
-        ]);
-        setOverview(ov);
-        setAuditData(au);
-        setUsersData(us);
-        setError(null);
-      } catch (err: unknown) {
-        const status = (err as { status?: number })?.status;
-        if (status === 401 || status === 403) {
-          router.replace("/developer/login");
-          return;
-        }
-        setError("Unable to load Developer Console telemetry.");
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
+  const loadConsole = useCallback(async () => {
+    try {
+      const [overviewRes, auditRes, usersRes] = await Promise.all([
+        fetchDeveloperOverview(),
+        fetchDeveloperAuditEvents({
+          limit: 40,
+          actor_type: actorTypeFilter || undefined,
+          outcome: outcomeFilter || undefined,
+        }),
+        fetchDeveloperUsers(),
+      ]);
+      setOverview(overviewRes);
+      setAuditData(auditRes);
+      setUsersData(usersRes);
+      setError(null);
+    } catch (err: unknown) {
+      const status = (err as { status?: number })?.status;
+      if (status === 401 || status === 403) {
+        router.replace("/developer/login");
+        return;
       }
-    },
-    [router],
-  );
+      setError("Unable to load Developer Console telemetry.");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [router, actorTypeFilter, outcomeFilter]);
 
   useEffect(() => {
-    void loadConsole(actorTypeFilter, outcomeFilter);
-  }, [loadConsole, actorTypeFilter, outcomeFilter]);
+    void loadConsole();
+    // Initial load only; filter changes fetch audit events independently.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function handleFilterChange(nextActorType: string, nextOutcome: string) {
+    setActorTypeFilter(nextActorType);
+    setOutcomeFilter(nextOutcome);
+    try {
+      const auditRes = await fetchDeveloperAuditEvents({
+        limit: 40,
+        actor_type: nextActorType || undefined,
+        outcome: nextOutcome || undefined,
+      });
+      setAuditData(auditRes);
+      setError(null);
+    } catch (err: unknown) {
+      const status = (err as { status?: number })?.status;
+      if (status === 401 || status === 403) {
+        router.replace("/developer/login");
+        return;
+      }
+      setError("Unable to filter audit events.");
+    }
+  }
 
   async function handleRefresh() {
     setRefreshing(true);
-    await loadConsole(actorTypeFilter, outcomeFilter);
+    await loadConsole();
   }
 
   async function handleSignOut() {
@@ -157,8 +177,9 @@ export default function DeveloperConsolePage() {
                 color: "var(--color-ink)",
                 border: "1px solid var(--color-hairline-strong)",
                 borderRadius: "var(--rounded-md)",
-                padding: "8px 14px",
-                fontSize: "13px",
+                height: "40px",
+                padding: "9px 17px",
+                fontSize: "14px",
                 fontWeight: 500,
                 cursor: signingOut ? "not-allowed" : "pointer",
               }}
@@ -190,9 +211,10 @@ export default function DeveloperConsolePage() {
           <div style={{ display: "grid", gap: "6px" }}>
             <h1
               style={{
-                fontSize: "32px",
+                fontSize: "36px",
                 fontWeight: 400,
-                letterSpacing: "-0.6px",
+                lineHeight: 1.2,
+                letterSpacing: "-0.72px",
                 color: "var(--color-ink)",
               }}
             >
@@ -319,6 +341,7 @@ export default function DeveloperConsolePage() {
               Tester Account Status Overview
             </h2>
             <div style={{ display: "flex", gap: "12px", fontSize: "13px" }} className="mono">
+              <span>Active Sessions: {overview.active_testing_sessions}</span>
               <span>Total: {overview.user_counts.total}</span>
               <span style={{ color: "var(--color-semantic-success)" }}>
                 Active: {overview.user_counts.active}
@@ -418,7 +441,7 @@ export default function DeveloperConsolePage() {
             <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
               <select
                 value={actorTypeFilter}
-                onChange={(e) => setActorTypeFilter(e.target.value)}
+                onChange={(e) => void handleFilterChange(e.target.value, outcomeFilter)}
                 aria-label="Filter by actor type"
                 style={{
                   backgroundColor: "var(--color-surface-card)",
@@ -439,7 +462,7 @@ export default function DeveloperConsolePage() {
 
               <select
                 value={outcomeFilter}
-                onChange={(e) => setOutcomeFilter(e.target.value)}
+                onChange={(e) => void handleFilterChange(actorTypeFilter, e.target.value)}
                 aria-label="Filter by outcome"
                 style={{
                   backgroundColor: "var(--color-surface-card)",

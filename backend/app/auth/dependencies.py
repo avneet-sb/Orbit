@@ -57,26 +57,35 @@ def extract_business_token(request: Request) -> str | None:
     return _extract_cookie_or_bearer(request, settings.jwt_cookie_name)
 
 
-def resolve_business_session(
+def _resolve_session_record(
     request: Request,
     db: Session,
-) -> AuthenticatedBusinessContext | None:
-    """Resolve and validate the business JWT + server-side session, returning None if absent/invalid."""
-    token = extract_business_token(request)
+    *,
+    cookie_name: str,
+    audience: str,
+    principal_type: str,
+) -> tuple[uuid.UUID, SessionRecord] | None:
+    """Decode a JWT for the given plane and verify its non-revoked, unexpired SessionRecord."""
+    token = _extract_cookie_or_bearer(request, cookie_name)
     if not token:
         return None
     try:
-        payload = decode_access_token(token, audience=BUSINESS_JWT_AUDIENCE)
-        user_id = uuid.UUID(str(payload["sub"]))
+        payload = decode_access_token(token, audience=audience)
+        principal_id = uuid.UUID(str(payload["sub"]))
         session_id = uuid.UUID(str(payload["sid"]))
     except (jwt.PyJWTError, KeyError, ValueError):
         return None
 
+    principal_col = (
+        SessionRecord.user_id
+        if principal_type == "USER"
+        else SessionRecord.developer_account_id
+    )
     session = db.scalar(
         select(SessionRecord).where(
             SessionRecord.id == session_id,
-            SessionRecord.principal_type == "USER",
-            SessionRecord.user_id == user_id,
+            SessionRecord.principal_type == principal_type,
+            principal_col == principal_id,
         )
     )
     if session is None or session.revoked_at is not None:
@@ -85,6 +94,25 @@ def resolve_business_session(
         return None
     if session.expires_at <= utc_now():
         return None
+    return principal_id, session
+
+
+def resolve_business_session(
+    request: Request,
+    db: Session,
+) -> AuthenticatedBusinessContext | None:
+    """Resolve and validate the business JWT + server-side session, returning None if absent/invalid."""
+    settings = get_settings()
+    resolved = _resolve_session_record(
+        request,
+        db,
+        cookie_name=settings.jwt_cookie_name,
+        audience=BUSINESS_JWT_AUDIENCE,
+        principal_type="USER",
+    )
+    if resolved is None:
+        return None
+    user_id, session = resolved
 
     user = db.scalar(
         select(User)
@@ -210,29 +238,17 @@ def resolve_developer_session(
     db: Session,
 ) -> AuthenticatedDeveloperContext | None:
     """Resolve and validate the developer JWT (aud=orbit-developer) + server-side session."""
-    token = extract_developer_token(request)
-    if not token:
-        return None
-    try:
-        payload = decode_access_token(token, audience=DEVELOPER_JWT_AUDIENCE)
-        developer_id = uuid.UUID(str(payload["sub"]))
-        session_id = uuid.UUID(str(payload["sid"]))
-    except (jwt.PyJWTError, KeyError, ValueError):
-        return None
-
-    session = db.scalar(
-        select(SessionRecord).where(
-            SessionRecord.id == session_id,
-            SessionRecord.principal_type == "DEVELOPER",
-            SessionRecord.developer_account_id == developer_id,
-        )
+    settings = get_settings()
+    resolved = _resolve_session_record(
+        request,
+        db,
+        cookie_name=settings.developer_jwt_cookie_name,
+        audience=DEVELOPER_JWT_AUDIENCE,
+        principal_type="DEVELOPER",
     )
-    if session is None or session.revoked_at is not None:
+    if resolved is None:
         return None
-    if session.token_hash != hash_token(token):
-        return None
-    if session.expires_at <= utc_now():
-        return None
+    developer_id, session = resolved
 
     developer = db.scalar(
         select(DeveloperAccount).where(DeveloperAccount.id == developer_id)
