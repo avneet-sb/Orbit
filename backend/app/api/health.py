@@ -1,0 +1,74 @@
+from datetime import datetime, timezone
+
+import httpx
+from fastapi import APIRouter
+from pydantic import BaseModel
+from sqlalchemy import text
+
+from app.core.config import get_settings
+from app.db.session import engine
+
+router = APIRouter(prefix="/api/health", tags=["health"])
+
+
+class ServiceCheck(BaseModel):
+    status: str
+    detail: str | None = None
+
+
+class HealthResponse(BaseModel):
+    status: str
+    app: str
+    organization: str
+    environment: str
+    timestamp: str
+    checks: dict[str, ServiceCheck]
+
+
+def check_database() -> ServiceCheck:
+    """Verify PostgreSQL connectivity and pgvector extension availability."""
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+            ext = conn.execute(
+                text("SELECT extname FROM pg_extension WHERE extname = 'vector'")
+            ).scalar_one_or_none()
+            if ext != "vector":
+                return ServiceCheck(status="degraded", detail="pgvector extension not enabled")
+        return ServiceCheck(status="ok", detail="postgresql + pgvector ready")
+    except Exception as exc:  # noqa: BLE001
+        return ServiceCheck(status="unavailable", detail=str(exc))
+
+
+def check_ollama(base_url: str) -> ServiceCheck:
+    """Verify local Ollama reachability without failing if not started yet."""
+    try:
+        resp = httpx.get(f"{base_url.rstrip('/')}/api/tags", timeout=1.5)
+        if resp.status_code == 200:
+            return ServiceCheck(status="ok", detail="ollama reachable")
+        return ServiceCheck(status="degraded", detail=f"http {resp.status_code}")
+    except Exception:  # noqa: BLE001
+        return ServiceCheck(status="unavailable", detail="ollama not reachable")
+
+
+@router.get("", response_model=HealthResponse)
+def get_health() -> HealthResponse:
+    """Return overall application, database, and local LLM runtime health."""
+    settings = get_settings()
+    db_check = check_database()
+    ollama_check = check_ollama(settings.ollama_base_url)
+
+    overall = "ok" if db_check.status == "ok" else "degraded"
+
+    return HealthResponse(
+        status=overall,
+        app=settings.orbit_app_name,
+        organization=settings.orbit_org_name,
+        environment=settings.orbit_env,
+        timestamp=datetime.now(timezone.utc).isoformat(),
+        checks={
+            "api": ServiceCheck(status="ok", detail="fastapi running"),
+            "database": db_check,
+            "ollama": ollama_check,
+        },
+    )
