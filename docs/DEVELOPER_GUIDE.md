@@ -120,7 +120,14 @@ Environment variables (`ORBIT_BOOTSTRAP_ADMIN_*` and `ORBIT_BOOTSTRAP_DEV_*`) ar
   - Managers (`task:read:department`, `task:assign:department`) can view and reassign tasks within their own department only; cross-department reads, creates, and assignments are denied (`403`) and audited via `authz.denied`.
 - **Frontend (`frontend/app/tasks/page.tsx`):** Project overview cards with scoped task counts, search/status/priority/scope filters, quick status updates, task creation form, and role-appropriate assignment controls.
 
+### IT Service Desk Module (Phase 2 Ticket 06)
+- **Tickets & Simulated Access Requests (`backend/app/api/tickets.py`, `backend/app/services/tickets.py`, `backend/app/schemas/tickets.py`):**
+  - Enforces `ticket:read:own`, `ticket:create:own`, and `access_request:create:own` for employees, and `ticket:manage:all` / `access_request:approve:all` for `IT Admin` and `Super Admin`.
+  - Out-of-scope ticket reads, triage updates, and access request approvals return `403` and emit `authz.denied` audit events.
+  - Access request approvals/denials update local `AccessRequest` status only (no external provisioning) and emit `access_request.approved` / `access_request.denied` audit events.
+- **Frontend (`frontend/app/tickets/page.tsx`):** Tabbed IT Service Desk UI for Support Tickets and Simulated Access Requests, with submission forms, search/status/priority filters, and IT Admin triage/assignment/approval controls.
+
 ## 3. Planned & Deferred Functionality
 
-- **Planned (Phase 2–3):** Tasks/IT Service Desk modules, Ollama provider, Orchestrator, specialist agents, tool registry, and approval workflows.
+- **Planned (Phase 2–3):** Ollama provider, Orchestrator, specialist agents, tool registry, and approval workflows.
 - **Deferred (Post-Initial-Release):** Automated risk validation engine (`Scenario`, `ScenarioEvaluation`, `EvidenceRecord`).

@@ -204,3 +204,33 @@ Requires `task:write:own`. Creates a new task under an authorized project in the
 
 ### `PATCH /api/tasks/{task_id}`
 Updates task details (`title`, `description`, `status`, `priority`, `due_date`) and/or `assignee_user_id` within caller scope. Reassigning a task requires `task:assign:department` and restricts target assignees to active users in the task's department. Emits `task.update` or `task.assign` on success, or `authz.denied` (`403`) on scope violation.
+
+## 8. IT Service Desk (`/api/tickets`)
+
+All `/api/tickets/*` endpoints require an authenticated `ACTIVE` business user and enforce requester-own (`ticket:read:own`, `ticket:create:own`, `access_request:create:own`) vs. IT Admin management/approval (`ticket:manage:all`, `access_request:approve:all`) permissions server-side.
+
+### `GET /api/tickets`
+Lists or filters IT support tickets within caller scope (`own` for regular users, `all` for `IT Admin` and `Super Admin`). Requesting `scope=all` without `ticket:manage:all` returns `403` and emits `authz.denied`.
+- Query params: `q`, `status` (`OPEN`, `IN_PROGRESS`, `RESOLVED`, `CLOSED`), `priority` (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`), `category`, `scope` (`own` | `all`).
+
+### `GET /api/tickets/{ticket_id}`
+Returns full ticket details when the caller has `ticket:manage:all` or (`ticket:read:own` on a ticket where they are requester or assignee). Emits `ticket.read` on success or `authz.denied` (`403`) on out-of-scope access.
+
+### `POST /api/tickets`
+Requires `ticket:create:own`. Creates a new `OPEN` ticket with a sequential `INC-NNNN` number (`title`, `description`, `category`, `priority`) and emits `ticket.create`.
+
+### `GET /api/tickets/assignees`
+Requires `ticket:manage:all`. Lists active internal users available for ticket assignment.
+
+### `PATCH /api/tickets/{ticket_id}`
+Requires `ticket:manage:all`. Updates ticket `status`, `priority`, `assignee_user_id`, and/or `resolution_notes`, and emits `ticket.update`.
+
+### `GET /api/tickets/access-requests`
+Lists simulated system access requests within caller scope (`own` for regular users, `all` for `IT Admin` and `Super Admin`).
+- Query params: `q`, `status` (`PENDING`, `APPROVED`, `DENIED`), `scope` (`own` | `all`).
+
+### `POST /api/tickets/access-requests`
+Requires `access_request:create:own`. Submits a new `PENDING` simulated access request with a sequential `REQ-NNNN` number (`target_system`, `requested_role`, `justification`) and emits `access_request.create`.
+
+### `POST /api/tickets/access-requests/{request_id}/decision`
+Requires `access_request:approve:all`. Approves (`APPROVED`) or denies (`DENIED`) a `PENDING` simulated access request with optional `decision_notes`, updating local database state only and emitting `access_request.approved` or `access_request.denied`.

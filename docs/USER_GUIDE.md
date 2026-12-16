@@ -95,3 +95,13 @@ Track projects and deliverables in **Task Management** (`/tasks`):
 1. **Projects & filters:** View department projects with task status counts, click a project card to filter its tasks, and filter by keyword, status (`TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE`), or priority (`LOW`, `MEDIUM`, `HIGH`, `URGENT`).
 2. **Own vs. Department scope:** Employees see and manage tasks they created or are assigned to. Managers can toggle between **Department** and **My Tasks** to view all workstreams in their department.
 3. **Create, update, & assign:** Click **+ New Task** to create a deliverable, use the quick status selector or detail panel to update status, priority, and due date, and (for Managers) reassign tasks to colleagues within the same department.
+
+---
+
+## 9. IT Service Desk (`/tickets`)
+
+Submit support requests and track access approvals in the **IT Service Desk** (`/tickets`):
+
+1. **Support Tickets:** Switch to the **Support Tickets** tab to search and filter your tickets by status (`OPEN`, `IN_PROGRESS`, `RESOLVED`, `CLOSED`) or priority (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`). Click **+ New Ticket** to report an issue with a category and priority.
+2. **Simulated Access Requests:** Switch to the **Access Requests** tab and click **+ Request Access** to request simulated access to an internal system (`target_system`, `requested_role`, `justification`).
+3. **IT Admin Triage & Approval:** Users with **IT Admin** or **Super Admin** roles can toggle to **All IT Tickets** / **All Access Requests**, assign tickets to colleagues, update resolution status and notes, and approve or deny pending access requests.

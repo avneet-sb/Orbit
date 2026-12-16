@@ -868,3 +868,172 @@ export function updateTask(
     body: JSON.stringify(payload),
   });
 }
+
+export type TicketStatus = "OPEN" | "IN_PROGRESS" | "RESOLVED" | "CLOSED";
+export type TicketPriority = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+export type ServiceDeskScope = "own" | "all";
+export type AccessRequestStatus = "PENDING" | "APPROVED" | "DENIED";
+
+export interface TicketUserRef {
+  id: string;
+  full_name: string;
+  email: string;
+}
+
+export interface TicketSummary {
+  id: string;
+  ticket_number: string;
+  title: string;
+  description: string;
+  category: string;
+  priority: TicketPriority;
+  status: TicketStatus;
+  resolution_notes: string | null;
+  department: DepartmentSummary | null;
+  requester: TicketUserRef;
+  assignee: TicketUserRef | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TicketListResponse {
+  tickets: TicketSummary[];
+  total: number;
+  scope: ServiceDeskScope;
+  can_create_ticket: boolean;
+  can_manage_all: boolean;
+  can_create_access_request: boolean;
+  can_approve_access_requests: boolean;
+}
+
+export interface TicketAssigneeOption {
+  id: string;
+  full_name: string;
+  email: string;
+  department_name: string | null;
+}
+
+export interface TicketAssigneesResponse {
+  assignees: TicketAssigneeOption[];
+}
+
+export interface AccessRequestSummary {
+  id: string;
+  request_number: string;
+  target_system: string;
+  requested_role: string;
+  justification: string;
+  status: AccessRequestStatus;
+  decision_notes: string | null;
+  decided_at: string | null;
+  requester: TicketUserRef;
+  approver: TicketUserRef | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AccessRequestListResponse {
+  access_requests: AccessRequestSummary[];
+  total: number;
+  scope: ServiceDeskScope;
+  can_create_access_request: boolean;
+  can_approve_access_requests: boolean;
+}
+
+export function fetchTickets(params?: {
+  q?: string;
+  status?: TicketStatus | "";
+  priority?: TicketPriority | "";
+  category?: string;
+  scope?: ServiceDeskScope;
+}): Promise<TicketListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.q) qs.set("q", params.q);
+  if (params?.status) qs.set("status", params.status);
+  if (params?.priority) qs.set("priority", params.priority);
+  if (params?.category) qs.set("category", params.category);
+  if (params?.scope) qs.set("scope", params.scope);
+  const query = qs.toString();
+  return requestJson<TicketListResponse>(`/api/tickets${query ? `?${query}` : ""}`, {
+    method: "GET",
+  });
+}
+
+export function fetchTicketDetail(ticketId: string): Promise<TicketSummary> {
+  return requestJson<TicketSummary>(`/api/tickets/${ticketId}`, {
+    method: "GET",
+  });
+}
+
+export function fetchTicketAssignees(): Promise<TicketAssigneesResponse> {
+  return requestJson<TicketAssigneesResponse>("/api/tickets/assignees", {
+    method: "GET",
+  });
+}
+
+export function createTicket(payload: {
+  title: string;
+  description: string;
+  category: string;
+  priority: TicketPriority;
+}): Promise<TicketSummary> {
+  return requestJson<TicketSummary>("/api/tickets", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateTicket(
+  ticketId: string,
+  payload: {
+    status?: TicketStatus;
+    priority?: TicketPriority;
+    assignee_user_id?: string | null;
+    resolution_notes?: string | null;
+  },
+): Promise<TicketSummary> {
+  return requestJson<TicketSummary>(`/api/tickets/${ticketId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchAccessRequests(params?: {
+  q?: string;
+  status?: AccessRequestStatus | "";
+  scope?: ServiceDeskScope;
+}): Promise<AccessRequestListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.q) qs.set("q", params.q);
+  if (params?.status) qs.set("status", params.status);
+  if (params?.scope) qs.set("scope", params.scope);
+  const query = qs.toString();
+  return requestJson<AccessRequestListResponse>(
+    `/api/tickets/access-requests${query ? `?${query}` : ""}`,
+    { method: "GET" },
+  );
+}
+
+export function createAccessRequest(payload: {
+  target_system: string;
+  requested_role: string;
+  justification: string;
+}): Promise<AccessRequestSummary> {
+  return requestJson<AccessRequestSummary>("/api/tickets/access-requests", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function decideAccessRequest(
+  requestId: string,
+  payload: {
+    decision: "APPROVED" | "DENIED";
+    decision_notes?: string | null;
+  },
+): Promise<AccessRequestSummary> {
+  return requestJson<AccessRequestSummary>(`/api/tickets/access-requests/${requestId}/decision`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}

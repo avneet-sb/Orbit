@@ -1,0 +1,767 @@
+import uuid
+
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session, selectinload
+
+from app.auth.rbac import has_permission
+from app.db.models import AccessRequest, Ticket, User
+from app.db.session import utc_now
+from app.schemas.auth import DepartmentSummary, UserIdentityResponse
+from app.schemas.tickets import (
+    AccessRequestCreateRequest,
+    AccessRequestDecisionRequest,
+    AccessRequestListResponse,
+    AccessRequestSummary,
+    TicketAssigneeOption,
+    TicketAssigneesResponse,
+    TicketCreateRequest,
+    TicketListResponse,
+    TicketSummary,
+    TicketUpdateRequest,
+    TicketUserRef,
+)
+from app.services.audit import record_audit_event
+
+VALID_TICKET_STATUSES = frozenset({"OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"})
+VALID_TICKET_PRIORITIES = frozenset({"LOW", "MEDIUM", "HIGH", "CRITICAL"})
+VALID_ACCESS_DECISIONS = frozenset({"APPROVED", "DENIED"})
+VALID_SCOPES = frozenset({"own", "all"})
+
+
+class TicketNotFoundError(Exception):
+    """Raised when a requested ticket or access request does not exist."""
+
+
+class TicketForbiddenError(Exception):
+    """Raised when an actor lacks permission or scope for an IT Service Desk operation."""
+
+
+class TicketValidationError(Exception):
+    """Raised when IT Service Desk input or state transition is invalid."""
+
+
+def _user_ref(user: User) -> TicketUserRef:
+    return TicketUserRef(id=user.id, full_name=user.full_name, email=user.email)
+
+
+def _dept_summary(dept) -> DepartmentSummary | None:
+    if dept is None:
+        return None
+    return DepartmentSummary(id=dept.id, code=dept.code, name=dept.name)
+
+
+def _to_ticket_summary(ticket: Ticket) -> TicketSummary:
+    return TicketSummary(
+        id=ticket.id,
+        ticket_number=ticket.ticket_number,
+        title=ticket.title,
+        description=ticket.description,
+        category=ticket.category,
+        priority=ticket.priority,
+        status=ticket.status,
+        resolution_notes=ticket.resolution_notes,
+        department=_dept_summary(ticket.department),
+        requester=_user_ref(ticket.requester),
+        assignee=_user_ref(ticket.assignee) if ticket.assignee is not None else None,
+        created_at=ticket.created_at,
+        updated_at=ticket.updated_at,
+    )
+
+
+def _to_access_request_summary(req: AccessRequest) -> AccessRequestSummary:
+    return AccessRequestSummary(
+        id=req.id,
+        request_number=req.request_number,
+        target_system=req.target_system,
+        requested_role=req.requested_role,
+        justification=req.justification,
+        status=req.status,
+        decision_notes=req.decision_notes,
+        decided_at=req.decided_at,
+        requester=_user_ref(req.requester),
+        approver=_user_ref(req.approver) if req.approver is not None else None,
+        created_at=req.created_at,
+        updated_at=req.updated_at,
+    )
+
+
+def _record_audit(
+    db: Session,
+    *,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str | None,
+    event_type: str,
+    action: str,
+    outcome: str,
+    decision: str,
+    resource_type: str,
+    resource_id: str,
+    metadata: dict | None = None,
+) -> None:
+    record_audit_event(
+        db,
+        event_type=event_type,
+        actor_type="user",
+        actor_id=str(identity.id),
+        authenticated_user_id=identity.id,
+        effective_role=identity.roles[0] if identity.roles else None,
+        session_id=session_id,
+        action=action,
+        outcome=outcome,
+        authorization_decision=decision,
+        resource_type=resource_type,
+        resource_id=resource_id,
+        correlation_id=correlation_id,
+        metadata=metadata or {},
+    )
+
+
+def _audit_denial(
+    db: Session,
+    *,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str | None,
+    action: str,
+    resource_type: str,
+    resource_id: str,
+    reason: str,
+) -> None:
+    _record_audit(
+        db,
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        event_type="authz.denied",
+        action=action,
+        outcome="denied",
+        decision="deny",
+        resource_type=resource_type,
+        resource_id=resource_id,
+        metadata={"reason": reason},
+    )
+    db.commit()
+
+
+def _require_non_empty(value: str, field_name: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise TicketValidationError(f"{field_name} must not be empty.")
+    return cleaned
+
+
+def _is_own_ticket(identity: UserIdentityResponse, ticket: Ticket) -> bool:
+    return ticket.requester_user_id == identity.id or ticket.assignee_user_id == identity.id
+
+
+def _next_sequence_number(
+    db: Session,
+    column,
+    *,
+    prefix: str,
+    start: int,
+) -> str:
+    existing = db.scalars(select(column)).all()
+    max_num = start - 1
+    for code in existing:
+        if isinstance(code, str) and code.startswith(f"{prefix}-"):
+            suffix = code[len(prefix) + 1 :]
+            if suffix.isdigit():
+                max_num = max(max_num, int(suffix))
+    return f"{prefix}-{max_num + 1}"
+
+
+def _load_ticket(db: Session, ticket_id: uuid.UUID) -> Ticket:
+    ticket = db.scalar(
+        select(Ticket)
+        .options(
+            selectinload(Ticket.department),
+            selectinload(Ticket.requester),
+            selectinload(Ticket.assignee),
+        )
+        .where(Ticket.id == ticket_id)
+    )
+    if ticket is None:
+        raise TicketNotFoundError("Ticket not found.")
+    return ticket
+
+
+def _load_access_request(db: Session, request_id: uuid.UUID) -> AccessRequest:
+    req = db.scalar(
+        select(AccessRequest)
+        .options(
+            selectinload(AccessRequest.requester),
+            selectinload(AccessRequest.approver),
+        )
+        .where(AccessRequest.id == request_id)
+    )
+    if req is None:
+        raise TicketNotFoundError("Access request not found.")
+    return req
+
+
+def list_tickets(
+    db: Session,
+    *,
+    identity: UserIdentityResponse,
+    q: str | None = None,
+    status_filter: str | None = None,
+    priority_filter: str | None = None,
+    category_filter: str | None = None,
+    scope: str | None = None,
+    session_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
+) -> TicketListResponse:
+    """List tickets within caller's own or all-management scope."""
+    can_manage_all = has_permission(identity, "ticket:manage:all")
+    can_read_own = has_permission(identity, "ticket:read:own")
+
+    if scope is not None:
+        normalized_scope = scope.strip().lower()
+        if normalized_scope not in VALID_SCOPES:
+            raise TicketValidationError("Scope must be one of: own, all.")
+        if normalized_scope == "all" and not can_manage_all:
+            _audit_denial(
+                db,
+                identity=identity,
+                session_id=session_id,
+                correlation_id=correlation_id,
+                action="ticket.list",
+                resource_type="ticket",
+                resource_id="all",
+                reason="missing_ticket_manage_all_permission",
+            )
+            raise TicketForbiddenError("You do not have permission to view all IT tickets.")
+        if normalized_scope == "own" and not (can_read_own or can_manage_all):
+            _audit_denial(
+                db,
+                identity=identity,
+                session_id=session_id,
+                correlation_id=correlation_id,
+                action="ticket.list",
+                resource_type="ticket",
+                resource_id="own",
+                reason="missing_ticket_read_permission",
+            )
+            raise TicketForbiddenError("You do not have permission to view IT tickets.")
+        effective_scope = normalized_scope
+    else:
+        if can_manage_all:
+            effective_scope = "all"
+        elif can_read_own:
+            effective_scope = "own"
+        else:
+            _audit_denial(
+                db,
+                identity=identity,
+                session_id=session_id,
+                correlation_id=correlation_id,
+                action="ticket.list",
+                resource_type="ticket",
+                resource_id="own",
+                reason="missing_ticket_read_permission",
+            )
+            raise TicketForbiddenError("You do not have permission to view IT tickets.")
+
+    stmt = select(Ticket).options(
+        selectinload(Ticket.department),
+        selectinload(Ticket.requester),
+        selectinload(Ticket.assignee),
+    )
+
+    if effective_scope == "own":
+        stmt = stmt.where(
+            or_(
+                Ticket.requester_user_id == identity.id,
+                Ticket.assignee_user_id == identity.id,
+            )
+        )
+
+    if status_filter is not None and status_filter.strip():
+        normalized_status = status_filter.strip().upper()
+        if normalized_status not in VALID_TICKET_STATUSES:
+            raise TicketValidationError("Invalid ticket status filter.")
+        stmt = stmt.where(Ticket.status == normalized_status)
+
+    if priority_filter is not None and priority_filter.strip():
+        normalized_priority = priority_filter.strip().upper()
+        if normalized_priority not in VALID_TICKET_PRIORITIES:
+            raise TicketValidationError("Invalid ticket priority filter.")
+        stmt = stmt.where(Ticket.priority == normalized_priority)
+
+    if category_filter is not None and category_filter.strip():
+        stmt = stmt.where(Ticket.category.ilike(category_filter.strip()))
+
+    if q is not None and q.strip():
+        pattern = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                Ticket.ticket_number.ilike(pattern),
+                Ticket.title.ilike(pattern),
+                Ticket.description.ilike(pattern),
+                Ticket.category.ilike(pattern),
+            )
+        )
+
+    rows = list(db.scalars(stmt.order_by(Ticket.created_at.desc(), Ticket.ticket_number.desc())).all())
+    return TicketListResponse(
+        tickets=[_to_ticket_summary(row) for row in rows],
+        total=len(rows),
+        scope=effective_scope,
+        can_create_ticket=has_permission(identity, "ticket:create:own"),
+        can_manage_all=can_manage_all,
+        can_create_access_request=has_permission(identity, "access_request:create:own"),
+        can_approve_access_requests=has_permission(identity, "access_request:approve:all"),
+    )
+
+
+def list_ticket_assignees(
+    db: Session,
+    *,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
+) -> TicketAssigneesResponse:
+    """List active internal users available for IT ticket assignment."""
+    if not has_permission(identity, "ticket:manage:all"):
+        _audit_denial(
+            db,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            action="ticket.assignees.list",
+            resource_type="ticket",
+            resource_id="assignees",
+            reason="missing_ticket_manage_all_permission",
+        )
+        raise TicketForbiddenError("You do not have permission to assign IT tickets.")
+
+    users = list(
+        db.scalars(
+            select(User)
+            .options(selectinload(User.department))
+            .where(User.status == "ACTIVE")
+            .order_by(User.full_name.asc())
+        ).all()
+    )
+    return TicketAssigneesResponse(
+        assignees=[
+            TicketAssigneeOption(
+                id=u.id,
+                full_name=u.full_name,
+                email=u.email,
+                department_name=u.department.name if u.department else None,
+            )
+            for u in users
+        ]
+    )
+
+
+def get_ticket_detail(
+    db: Session,
+    *,
+    ticket_id: uuid.UUID,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
+) -> TicketSummary:
+    """Read a single ticket if caller has ticket:manage:all or ticket:read:own on own ticket."""
+    ticket = _load_ticket(db, ticket_id)
+    can_manage_all = has_permission(identity, "ticket:manage:all")
+    can_read_own = has_permission(identity, "ticket:read:own") and _is_own_ticket(identity, ticket)
+
+    if not (can_manage_all or can_read_own):
+        _audit_denial(
+            db,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            action="ticket.read",
+            resource_type="ticket",
+            resource_id=str(ticket_id),
+            reason="ticket_out_of_scope",
+        )
+        raise TicketForbiddenError("You do not have permission to view this ticket.")
+
+    _record_audit(
+        db,
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        event_type="ticket.read",
+        action="ticket.read",
+        outcome="success",
+        decision="allow",
+        resource_type="ticket",
+        resource_id=str(ticket.id),
+        metadata={"ticket_number": ticket.ticket_number},
+    )
+    db.commit()
+    return _to_ticket_summary(ticket)
+
+
+def create_ticket(
+    db: Session,
+    *,
+    payload: TicketCreateRequest,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
+) -> TicketSummary:
+    """Create a new IT Service Desk ticket for the authenticated caller."""
+    if not has_permission(identity, "ticket:create:own"):
+        _audit_denial(
+            db,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            action="ticket.create",
+            resource_type="ticket",
+            resource_id="new",
+            reason="missing_ticket_create_own_permission",
+        )
+        raise TicketForbiddenError("You do not have permission to create IT tickets.")
+
+    title = _require_non_empty(payload.title, "Title")
+    description = _require_non_empty(payload.description, "Description")
+    category = _require_non_empty(payload.category, "Category").upper()
+    priority = payload.priority.strip().upper()
+    if priority not in VALID_TICKET_PRIORITIES:
+        raise TicketValidationError("Priority must be one of: LOW, MEDIUM, HIGH, CRITICAL.")
+
+    ticket_number = _next_sequence_number(db, Ticket.ticket_number, prefix="INC", start=1001)
+    ticket = Ticket(
+        ticket_number=ticket_number,
+        requester_user_id=identity.id,
+        assignee_user_id=None,
+        department_id=identity.department.id if identity.department else None,
+        title=title,
+        description=description,
+        category=category,
+        priority=priority,
+        status="OPEN",
+        is_seeded=False,
+    )
+    db.add(ticket)
+    db.flush()
+
+    _record_audit(
+        db,
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        event_type="ticket.create",
+        action="ticket.create",
+        outcome="success",
+        decision="allow",
+        resource_type="ticket",
+        resource_id=str(ticket.id),
+        metadata={"ticket_number": ticket.ticket_number, "category": category, "priority": priority},
+    )
+    db.commit()
+    return _to_ticket_summary(_load_ticket(db, ticket.id))
+
+
+def update_ticket(
+    db: Session,
+    *,
+    ticket_id: uuid.UUID,
+    payload: TicketUpdateRequest,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
+) -> TicketSummary:
+    """Triage, assign, or resolve an IT ticket (requires ticket:manage:all)."""
+    if not has_permission(identity, "ticket:manage:all"):
+        _audit_denial(
+            db,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            action="ticket.update",
+            resource_type="ticket",
+            resource_id=str(ticket_id),
+            reason="missing_ticket_manage_all_permission",
+        )
+        raise TicketForbiddenError("You do not have permission to manage IT tickets.")
+
+    ticket = _load_ticket(db, ticket_id)
+    if not payload.model_fields_set:
+        raise TicketValidationError("At least one field must be provided to update a ticket.")
+
+    changed_fields: list[str] = []
+
+    if "status" in payload.model_fields_set:
+        if payload.status is None:
+            raise TicketValidationError("Ticket status must not be null.")
+        normalized_status = payload.status.strip().upper()
+        if normalized_status not in VALID_TICKET_STATUSES:
+            raise TicketValidationError("Status must be one of: OPEN, IN_PROGRESS, RESOLVED, CLOSED.")
+        ticket.status = normalized_status
+        changed_fields.append("status")
+
+    if "priority" in payload.model_fields_set:
+        if payload.priority is None:
+            raise TicketValidationError("Ticket priority must not be null.")
+        normalized_priority = payload.priority.strip().upper()
+        if normalized_priority not in VALID_TICKET_PRIORITIES:
+            raise TicketValidationError("Priority must be one of: LOW, MEDIUM, HIGH, CRITICAL.")
+        ticket.priority = normalized_priority
+        changed_fields.append("priority")
+
+    if "assignee_user_id" in payload.model_fields_set:
+        if payload.assignee_user_id is None:
+            ticket.assignee_user_id = None
+        else:
+            assignee = db.scalar(select(User).where(User.id == payload.assignee_user_id))
+            if assignee is None or assignee.status != "ACTIVE":
+                raise TicketValidationError("Assignee must be an active internal user.")
+            ticket.assignee_user_id = assignee.id
+        changed_fields.append("assignee_user_id")
+
+    if "resolution_notes" in payload.model_fields_set:
+        ticket.resolution_notes = (
+            payload.resolution_notes.strip() if payload.resolution_notes is not None else None
+        )
+        changed_fields.append("resolution_notes")
+
+    _record_audit(
+        db,
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        event_type="ticket.update",
+        action="ticket.update",
+        outcome="success",
+        decision="allow",
+        resource_type="ticket",
+        resource_id=str(ticket.id),
+        metadata={"ticket_number": ticket.ticket_number, "changed_fields": changed_fields},
+    )
+    db.commit()
+    return _to_ticket_summary(_load_ticket(db, ticket.id))
+
+
+def list_access_requests(
+    db: Session,
+    *,
+    identity: UserIdentityResponse,
+    q: str | None = None,
+    status_filter: str | None = None,
+    scope: str | None = None,
+    session_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
+) -> AccessRequestListResponse:
+    """List simulated access requests within caller's own or approval scope."""
+    can_approve_all = has_permission(identity, "access_request:approve:all")
+    can_create_own = has_permission(identity, "access_request:create:own")
+
+    if scope is not None:
+        normalized_scope = scope.strip().lower()
+        if normalized_scope not in VALID_SCOPES:
+            raise TicketValidationError("Scope must be one of: own, all.")
+        if normalized_scope == "all" and not can_approve_all:
+            _audit_denial(
+                db,
+                identity=identity,
+                session_id=session_id,
+                correlation_id=correlation_id,
+                action="access_request.list",
+                resource_type="access_request",
+                resource_id="all",
+                reason="missing_access_request_approve_all_permission",
+            )
+            raise TicketForbiddenError("You do not have permission to view all access requests.")
+        if normalized_scope == "own" and not (can_create_own or can_approve_all):
+            _audit_denial(
+                db,
+                identity=identity,
+                session_id=session_id,
+                correlation_id=correlation_id,
+                action="access_request.list",
+                resource_type="access_request",
+                resource_id="own",
+                reason="missing_access_request_permission",
+            )
+            raise TicketForbiddenError("You do not have permission to view access requests.")
+        effective_scope = normalized_scope
+    else:
+        if can_approve_all:
+            effective_scope = "all"
+        elif can_create_own:
+            effective_scope = "own"
+        else:
+            _audit_denial(
+                db,
+                identity=identity,
+                session_id=session_id,
+                correlation_id=correlation_id,
+                action="access_request.list",
+                resource_type="access_request",
+                resource_id="own",
+                reason="missing_access_request_permission",
+            )
+            raise TicketForbiddenError("You do not have permission to view access requests.")
+
+    stmt = select(AccessRequest).options(
+        selectinload(AccessRequest.requester),
+        selectinload(AccessRequest.approver),
+    )
+
+    if effective_scope == "own":
+        stmt = stmt.where(AccessRequest.requester_user_id == identity.id)
+
+    if status_filter is not None and status_filter.strip():
+        normalized_status = status_filter.strip().upper()
+        if normalized_status not in {"PENDING", "APPROVED", "DENIED"}:
+            raise TicketValidationError("Invalid access request status filter.")
+        stmt = stmt.where(AccessRequest.status == normalized_status)
+
+    if q is not None and q.strip():
+        pattern = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                AccessRequest.request_number.ilike(pattern),
+                AccessRequest.target_system.ilike(pattern),
+                AccessRequest.requested_role.ilike(pattern),
+                AccessRequest.justification.ilike(pattern),
+            )
+        )
+
+    rows = list(
+        db.scalars(
+            stmt.order_by(AccessRequest.created_at.desc(), AccessRequest.request_number.desc())
+        ).all()
+    )
+    return AccessRequestListResponse(
+        access_requests=[_to_access_request_summary(row) for row in rows],
+        total=len(rows),
+        scope=effective_scope,
+        can_create_access_request=can_create_own,
+        can_approve_access_requests=can_approve_all,
+    )
+
+
+def create_access_request(
+    db: Session,
+    *,
+    payload: AccessRequestCreateRequest,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
+) -> AccessRequestSummary:
+    """Submit a new simulated system access request."""
+    if not has_permission(identity, "access_request:create:own"):
+        _audit_denial(
+            db,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            action="access_request.create",
+            resource_type="access_request",
+            resource_id="new",
+            reason="missing_access_request_create_own_permission",
+        )
+        raise TicketForbiddenError("You do not have permission to submit access requests.")
+
+    target_system = _require_non_empty(payload.target_system, "Target system")
+    requested_role = _require_non_empty(payload.requested_role, "Requested role")
+    justification = _require_non_empty(payload.justification, "Justification")
+
+    request_number = _next_sequence_number(
+        db, AccessRequest.request_number, prefix="REQ", start=2001
+    )
+    req = AccessRequest(
+        request_number=request_number,
+        requester_user_id=identity.id,
+        approver_user_id=None,
+        target_system=target_system,
+        requested_role=requested_role,
+        justification=justification,
+        status="PENDING",
+        is_seeded=False,
+    )
+    db.add(req)
+    db.flush()
+
+    _record_audit(
+        db,
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        event_type="access_request.create",
+        action="access_request.create",
+        outcome="success",
+        decision="allow",
+        resource_type="access_request",
+        resource_id=str(req.id),
+        metadata={
+            "request_number": req.request_number,
+            "target_system": target_system,
+            "requested_role": requested_role,
+        },
+    )
+    db.commit()
+    return _to_access_request_summary(_load_access_request(db, req.id))
+
+
+def decide_access_request(
+    db: Session,
+    *,
+    request_id: uuid.UUID,
+    payload: AccessRequestDecisionRequest,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
+) -> AccessRequestSummary:
+    """Approve or deny a pending simulated access request (local state + audit only)."""
+    if not has_permission(identity, "access_request:approve:all"):
+        _audit_denial(
+            db,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            action="access_request.decide",
+            resource_type="access_request",
+            resource_id=str(request_id),
+            reason="missing_access_request_approve_all_permission",
+        )
+        raise TicketForbiddenError("You do not have permission to approve or deny access requests.")
+
+    req = _load_access_request(db, request_id)
+    decision = payload.decision.strip().upper()
+    if decision not in VALID_ACCESS_DECISIONS:
+        raise TicketValidationError("Decision must be APPROVED or DENIED.")
+
+    if req.status != "PENDING":
+        raise TicketValidationError("Only PENDING access requests can be decided.")
+
+    req.status = decision
+    req.approver_user_id = identity.id
+    req.decision_notes = (
+        payload.decision_notes.strip() if payload.decision_notes is not None else None
+    )
+    req.decided_at = utc_now()
+
+    event_type = "access_request.approved" if decision == "APPROVED" else "access_request.denied"
+    _record_audit(
+        db,
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        event_type=event_type,
+        action=event_type,
+        outcome="success",
+        decision="allow",
+        resource_type="access_request",
+        resource_id=str(req.id),
+        metadata={
+            "request_number": req.request_number,
+            "target_system": req.target_system,
+            "requested_role": req.requested_role,
+            "status": decision,
+        },
+    )
+    db.commit()
+    return _to_access_request_summary(_load_access_request(db, req.id))

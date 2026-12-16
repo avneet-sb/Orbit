@@ -13,6 +13,7 @@ from app.api.email import router as email_router
 from app.api.health import router as health_router
 from app.api.knowledge import router as knowledge_router
 from app.api.tasks import router as tasks_router
+from app.api.tickets import router as tickets_router
 from app.core.config import get_settings
 from app.services.admin import AdminNotFoundError, AdminValidationError
 from app.services.directory import DirectoryNotFoundError
@@ -30,6 +31,11 @@ from app.services.tasks import (
     TaskForbiddenError,
     TaskNotFoundError,
     TaskValidationError,
+)
+from app.services.tickets import (
+    TicketForbiddenError,
+    TicketNotFoundError,
+    TicketValidationError,
 )
 
 settings = get_settings()
@@ -68,6 +74,7 @@ app.include_router(directory_router)
 app.include_router(email_router)
 app.include_router(knowledge_router)
 app.include_router(tasks_router)
+app.include_router(tickets_router)
 
 
 @app.exception_handler(AdminNotFoundError)
@@ -127,6 +134,21 @@ def task_forbidden_handler(_request: Request, exc: TaskForbiddenError) -> JSONRe
 
 @app.exception_handler(TaskValidationError)
 def task_validation_handler(_request: Request, exc: TaskValidationError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"detail": str(exc)})
+
+
+@app.exception_handler(TicketNotFoundError)
+def ticket_not_found_handler(_request: Request, exc: TicketNotFoundError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+
+
+@app.exception_handler(TicketForbiddenError)
+def ticket_forbidden_handler(_request: Request, exc: TicketForbiddenError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"detail": str(exc)})
+
+
+@app.exception_handler(TicketValidationError)
+def ticket_validation_handler(_request: Request, exc: TicketValidationError) -> JSONResponse:
     return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"detail": str(exc)})
 
 

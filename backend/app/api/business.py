@@ -65,7 +65,7 @@ def get_business_overview(
                 name="IT Service Desk",
                 description="Submit support tickets and request access to company resources.",
                 href="/tickets",
-                status="Module placeholder",
+                status="Active",
             ),
             ModuleSummary(
                 key="directory",
