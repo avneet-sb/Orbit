@@ -98,7 +98,15 @@ Environment variables (`ORBIT_BOOTSTRAP_ADMIN_*` and `ORBIT_BOOTSTRAP_DEV_*`) ar
   - `GET /api/directory/employees/{employee_id}/hr` (and `?include_hr=true`) enforce `hr.record:read:all`, emitting `authz.denied` audit events and returning `403` for non-HR roles.
 - **Frontend (`frontend/app/directory/page.tsx`):** Searchable employee roster with department filtering, clickable manager/direct-report navigation, and role-appropriate HR record display.
 
+### Knowledge Base Module (Phase 2 Ticket 03)
+- **Scoped Search & Retrieval (`backend/app/api/knowledge.py`, `backend/app/services/knowledge.py`, `backend/app/schemas/knowledge.py`):**
+  - `GET /api/knowledge/documents` applies `_permitted_visibility_filter(identity)` in SQL before PostgreSQL full-text (`to_tsvector` / `plainto_tsquery`) + keyword filtering, guaranteeing out-of-scope documents are never returned.
+  - `GET /api/knowledge/documents/{document_id}` evaluates `can_read_document` server-side and emits `authz.denied` (`403`) on unauthorized access.
+- **Department-Scoped Authoring & Upload:**
+  - `POST /api/knowledge/documents` and `POST /api/knowledge/documents/upload` (`.md`/`.txt`, UTF-8, max 512 KB) enforce `kb.document:write:department`, restrict non-`Super Admin` authors to their own department, and gate `HR_RESTRICTED`/`IT_RESTRICTED` visibility on `kb.document:read:hr` / `kb.document:read:it`.
+- **Frontend (`frontend/app/knowledge/page.tsx`):** Searchable, filterable two-column document browser/reader with metadata display and an inline authoring/upload panel gated by `can_write`.
+
 ## 3. Planned & Deferred Functionality
 
-- **Planned (Phase 2–3):** Knowledge Base/Email/Tasks/IT Service Desk modules, Ollama provider, Orchestrator, specialist agents, tool registry, and approval workflows.
+- **Planned (Phase 2–3):** Email/Tasks/IT Service Desk modules, Ollama provider, Orchestrator, specialist agents, tool registry, and approval workflows.
 - **Deferred (Post-Initial-Release):** Automated risk validation engine (`Scenario`, `ScenarioEvaluation`, `EvidenceRecord`).

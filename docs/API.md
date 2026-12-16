@@ -134,3 +134,21 @@ Requires `directory:read:company`. Returns the employee profile, `manager` summa
 
 ### `GET /api/directory/employees/{employee_id}/hr`
 Requires `hr.record:read:all`. Returns the restricted HR record (`salary_band`, `performance_rating`, `home_address`, `emergency_contact`, `compensation_band`, `hr_notes`). Unauthorized callers receive `403 Forbidden` and emit `authz.denied`.
+
+---
+
+## 6. Knowledge Base (`/api/knowledge/*`)
+
+All `/api/knowledge/*` endpoints require an authenticated `ACTIVE` business user. Read endpoints enforce `kb.document:read:company` plus server-side visibility scope filtering (`COMPANY`, own-department `DEPARTMENT`, `HR_RESTRICTED` via `kb.document:read:hr`, `IT_RESTRICTED` via `kb.document:read:it`, and `ROLE_RESTRICTED` for managers/admins).
+
+### `GET /api/knowledge/documents`
+Requires `kb.document:read:company`. Searches and lists authorized documents using PostgreSQL full-text search (`to_tsvector` / `plainto_tsquery`) combined with keyword matching (`q`), plus optional `category`, `visibility` (accepts `HR_ONLY` / `IT_ONLY` aliases), and `department_code` filters. Never returns documents outside the caller's permitted visibility scope.
+
+### `GET /api/knowledge/documents/{document_id}`
+Requires `kb.document:read:company`. Returns full document content and metadata (`title`, `slug`, `category`, `visibility`, `department`, `owner`, `version`, `created_at`, `updated_at`). Accessing an out-of-scope document returns `403 Forbidden` and emits an `authz.denied` audit event.
+
+### `POST /api/knowledge/documents`
+Requires `kb.document:write:department`. Creates a new Knowledge Base document from JSON (`title`, `category`, `visibility`, optional `department_code`, `content`). Non-`Super Admin` authors are restricted to their own department, and `HR_RESTRICTED` / `IT_RESTRICTED` documents require `kb.document:read:hr` / `kb.document:read:it` respectively. Emits `kb.document.created` on success or `authz.denied` on scope violation.
+
+### `POST /api/knowledge/documents/upload`
+Requires `kb.document:write:department`. Accepts `multipart/form-data` with a `.md` or `.txt` `file` (UTF-8, max 512 KB) plus optional `title`, `category`, `visibility`, and `department_code` form fields. Enforces the same department and visibility scope rules as `POST /api/knowledge/documents`.

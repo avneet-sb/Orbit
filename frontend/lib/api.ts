@@ -520,3 +520,101 @@ export function fetchDirectoryEmployeeDetail(
     method: "GET",
   });
 }
+
+export interface DocumentOwnerRef {
+  id: string;
+  full_name: string;
+  email: string;
+}
+
+export interface KnowledgeDocumentSummary {
+  id: string;
+  slug: string;
+  title: string;
+  category: string;
+  visibility: string;
+  department: DepartmentSummary | null;
+  owner: DocumentOwnerRef;
+  version: number;
+  excerpt: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface KnowledgeDocumentDetail extends KnowledgeDocumentSummary {
+  content: string;
+}
+
+export interface KnowledgeDocumentListResponse {
+  documents: KnowledgeDocumentSummary[];
+  total: number;
+  categories: string[];
+  can_write: boolean;
+  writable_visibilities: string[];
+}
+
+export function fetchKnowledgeDocuments(params?: {
+  q?: string;
+  category?: string;
+  visibility?: string;
+  department_code?: string;
+}): Promise<KnowledgeDocumentListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.q) qs.set("q", params.q);
+  if (params?.category) qs.set("category", params.category);
+  if (params?.visibility) qs.set("visibility", params.visibility);
+  if (params?.department_code) qs.set("department_code", params.department_code);
+  const query = qs.toString();
+  return requestJson<KnowledgeDocumentListResponse>(
+    `/api/knowledge/documents${query ? `?${query}` : ""}`,
+    { method: "GET" },
+  );
+}
+
+export function fetchKnowledgeDocumentDetail(
+  documentId: string,
+): Promise<KnowledgeDocumentDetail> {
+  return requestJson<KnowledgeDocumentDetail>(`/api/knowledge/documents/${documentId}`, {
+    method: "GET",
+  });
+}
+
+export function createKnowledgeDocument(payload: {
+  title: string;
+  category: string;
+  visibility: string;
+  department_code?: string;
+  content: string;
+}): Promise<KnowledgeDocumentDetail> {
+  return requestJson<KnowledgeDocumentDetail>("/api/knowledge/documents", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function uploadKnowledgeDocument(formData: FormData): Promise<KnowledgeDocumentDetail> {
+  const res = await fetch(`${API_BASE_URL}/api/knowledge/documents/upload`, {
+    method: "POST",
+    credentials: "include",
+    body: formData,
+  });
+
+  if (!res.ok) {
+    let message = `Upload failed (${res.status})`;
+    let code: string | undefined;
+    try {
+      const data = await res.json();
+      if (typeof data?.detail === "string") {
+        message = data.detail;
+      } else if (data?.detail && typeof data.detail === "object") {
+        message = data.detail.message ?? message;
+        code = data.detail.code;
+      }
+    } catch {
+      // Ignore non-JSON error bodies
+    }
+    throw new ApiError(message, res.status, code);
+  }
+
+  return (await res.json()) as KnowledgeDocumentDetail;
+}

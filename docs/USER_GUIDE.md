@@ -70,3 +70,13 @@ All active Acme Technologies users can browse the **Employee Directory** (`/dire
 1. **Search & filter:** Search colleagues by name, email, job title, location, or employee code, and filter by department.
 2. **Org & reporting relationships:** Select any employee to view their manager (`Reports To`) and `Direct Reports`, and click through reporting lines to navigate the org chart.
 3. **Restricted HR fields:** Users with HR permissions (`HR Admin` or `Super Admin`) also see the **Restricted HR Record** section (salary band, compensation level, performance rating, home address, emergency contact, and HR notes). Standard employees, managers, and IT admins see public directory fields only.
+
+---
+
+## 7. Knowledge Base (`/knowledge`)
+
+All active Acme Technologies users can search and read authorized documentation in the **Knowledge Base** (`/knowledge`):
+
+1. **Search & filter:** Search by keywords across document titles, categories, and body content, and filter by category, visibility scope, or department.
+2. **Read & inspect metadata:** Select any document to view its full content alongside metadata (department, owner, visibility scope, category, version, and last updated date). Only documents within your permitted scope (`Company`, your own `Department`, and `HR Restricted` / `IT Restricted` / `Role Restricted` when authorized) are visible.
+3. **Create or upload documents:** Users with authoring permissions (`Manager`, `HR Admin`, `IT Admin`, `Super Admin`) can click **+ New Document** to either write Markdown/plain text directly or upload a `.md` or `.txt` file within their permitted department and visibility scope.

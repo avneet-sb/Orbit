@@ -44,7 +44,7 @@ def get_business_overview(
                 name="Knowledge Base",
                 description="Browse company policies, engineering docs, and department guides.",
                 href="/knowledge",
-                status="Module placeholder",
+                status="Active",
             ),
             ModuleSummary(
                 key="email",
