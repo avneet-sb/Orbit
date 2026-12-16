@@ -17,11 +17,12 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 def db_engine() -> Generator[Engine, None, None]:
     """Create a session-scoped PostgreSQL engine on orbit_test with Alembic migrations applied."""
     settings = get_settings()
-    engine = create_engine(settings.test_database_url, pool_pre_ping=True)
+    test_url = settings.effective_test_database_url
+    engine = create_engine(test_url, pool_pre_ping=True)
 
     alembic_cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     alembic_cfg.set_main_option("script_location", str(BACKEND_DIR / "migrations"))
-    alembic_cfg.set_main_option("sqlalchemy.url", settings.test_database_url)
+    alembic_cfg.set_main_option("sqlalchemy.url", test_url)
     command.upgrade(alembic_cfg, "head")
 
     try:

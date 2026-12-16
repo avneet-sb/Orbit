@@ -16,9 +16,10 @@ Orbit strictly separates two identity planes:
 |---|---|---|
 | `ENG` | Engineering | Product engineering and platform infrastructure |
 | `HR` | Human Resources | People operations, onboarding, and HR records |
-| `IT` | Information Technology | IT service desk, identity, and access support |
-| `OPS` | Operations | Internal business operations and finance |
-| `EXEC` | Executive | Executive leadership and company administration |
+| `FIN` | Finance | Corporate finance, budgeting, and accounting |
+| `IT` | IT & Security | IT service desk, identity, and security operations |
+| `SALES` | Sales & Marketing | Revenue, customer growth, and marketing |
+| `OPS` | Operations | Internal business operations and facilities |
 
 ### Role-Permission Matrix
 

@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 import click
 from sqlalchemy.orm import Session
 
@@ -5,16 +7,28 @@ from app.db.seed import seed_baseline_data
 from app.db.session import SessionLocal
 from app.services.bootstrap import (
     BootstrapAlreadyExistsError,
+    BootstrapConflictError,
     bootstrap_developer,
     bootstrap_super_admin,
 )
 
 
-def _get_session(ctx: click.Context) -> tuple[Session, bool]:
-    """Return an injected test session if present, else open a new SessionLocal."""
-    if ctx.obj and "db" in ctx.obj:
-        return ctx.obj["db"], False
-    return SessionLocal(), True
+def _run_with_session(ctx: click.Context, action: Callable[[Session], str]) -> None:
+    """Execute a CLI action with either an injected test session or a managed SessionLocal."""
+    owns_session = not (ctx.obj and "db" in ctx.obj)
+    db: Session = ctx.obj["db"] if not owns_session else SessionLocal()
+    try:
+        message = action(db)
+        if owns_session:
+            db.commit()
+        click.echo(message)
+    except (BootstrapAlreadyExistsError, BootstrapConflictError) as exc:
+        if owns_session:
+            db.commit()
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        if owns_session:
+            db.close()
 
 
 @click.group()
@@ -28,15 +42,12 @@ def cli(ctx: click.Context) -> None:
 @click.pass_context
 def seed_command(ctx: click.Context) -> None:
     """Seed Acme Technologies departments, business roles, and permissions."""
-    db, owns_session = _get_session(ctx)
-    try:
+
+    def _run(db: Session) -> str:
         seed_baseline_data(db)
-        if owns_session:
-            db.commit()
-        click.echo("Seeded baseline departments, roles, and permissions.")
-    finally:
-        if owns_session:
-            db.close()
+        return "Seeded baseline departments, roles, and permissions."
+
+    _run_with_session(ctx, _run)
 
 
 @cli.command("bootstrap-super-admin")
@@ -53,8 +64,8 @@ def bootstrap_super_admin_command(
     recover: bool,
 ) -> None:
     """Create or recover the first local Super Admin account."""
-    db, owns_session = _get_session(ctx)
-    try:
+
+    def _run(db: Session) -> str:
         user = bootstrap_super_admin(
             db,
             email=email,
@@ -62,16 +73,9 @@ def bootstrap_super_admin_command(
             password=password,
             recover=recover,
         )
-        if owns_session:
-            db.commit()
-        click.echo(f"Super Admin ready: {user.email} (id={user.id})")
-    except BootstrapAlreadyExistsError as exc:
-        if owns_session:
-            db.commit()
-        raise click.ClickException(str(exc)) from exc
-    finally:
-        if owns_session:
-            db.close()
+        return f"Super Admin ready: {user.email} (id={user.id})"
+
+    _run_with_session(ctx, _run)
 
 
 @cli.command("bootstrap-developer")
@@ -90,8 +94,8 @@ def bootstrap_developer_command(
     recover: bool,
 ) -> None:
     """Create or recover the initial isolated Developer account."""
-    db, owns_session = _get_session(ctx)
-    try:
+
+    def _run(db: Session) -> str:
         dev = bootstrap_developer(
             db,
             username=username,
@@ -100,16 +104,9 @@ def bootstrap_developer_command(
             password=password,
             recover=recover,
         )
-        if owns_session:
-            db.commit()
-        click.echo(f"Developer account ready: {dev.username} (id={dev.id})")
-    except BootstrapAlreadyExistsError as exc:
-        if owns_session:
-            db.commit()
-        raise click.ClickException(str(exc)) from exc
-    finally:
-        if owns_session:
-            db.close()
+        return f"Developer account ready: {dev.username} (id={dev.id})"
+
+    _run_with_session(ctx, _run)
 
 
 if __name__ == "__main__":

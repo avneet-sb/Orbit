@@ -25,9 +25,10 @@ class PermissionSeed:
 DEPARTMENTS: tuple[DepartmentSeed, ...] = (
     DepartmentSeed("ENG", "Engineering", "Product engineering and platform infrastructure"),
     DepartmentSeed("HR", "Human Resources", "People operations, onboarding, and HR records"),
-    DepartmentSeed("IT", "Information Technology", "IT service desk, identity, and access support"),
-    DepartmentSeed("OPS", "Operations", "Internal business operations and finance"),
-    DepartmentSeed("EXEC", "Executive", "Executive leadership and company administration"),
+    DepartmentSeed("FIN", "Finance", "Corporate finance, budgeting, and accounting"),
+    DepartmentSeed("IT", "IT & Security", "IT service desk, identity, and security operations"),
+    DepartmentSeed("SALES", "Sales & Marketing", "Revenue, customer growth, and marketing"),
+    DepartmentSeed("OPS", "Operations", "Internal business operations and facilities"),
 )
 
 ROLES: dict[str, str] = {

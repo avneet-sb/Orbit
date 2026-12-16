@@ -12,7 +12,7 @@ def test_seed_baseline_data_creates_roles_departments_and_permissions(db_session
     assert roles == {"Employee", "Manager", "HR Admin", "IT Admin", "Super Admin"}
 
     departments = {d.code for d in db_session.scalars(select(Department)).all()}
-    assert {"ENG", "HR", "IT", "OPS", "EXEC"}.issubset(departments)
+    assert departments == {"ENG", "HR", "FIN", "IT", "SALES", "OPS"}
 
     permissions_count = db_session.scalar(select(func.count()).select_from(Permission))
     assert permissions_count is not None and permissions_count >= 15

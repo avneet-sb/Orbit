@@ -1,16 +1,12 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import CheckConstraint, DateTime, String, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.db.session import Base
-
-
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+from app.db.session import Base, utc_now
 
 
 class AuditEvent(Base):
@@ -31,7 +27,7 @@ class AuditEvent(Base):
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=_utc_now,
+        default=utc_now,
         server_default=func.now(),
         index=True,
     )

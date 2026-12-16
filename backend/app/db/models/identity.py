@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 
 from sqlalchemy import (
     Boolean,
@@ -14,11 +14,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.db.session import Base
-
-
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+from app.db.session import Base, utc_now
 
 
 class Department(Base):
@@ -31,7 +27,7 @@ class Department(Base):
     name: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utc_now, server_default=func.now()
+        DateTime(timezone=True), nullable=False, default=utc_now, server_default=func.now()
     )
 
 
@@ -45,7 +41,7 @@ class Role(Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_system: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utc_now, server_default=func.now()
+        DateTime(timezone=True), nullable=False, default=utc_now, server_default=func.now()
     )
 
     role_permissions: Mapped[list["RolePermission"]] = relationship(
@@ -65,7 +61,7 @@ class Permission(Base):
     scope: Mapped[str] = mapped_column(String(32), nullable=False, default="own")
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utc_now, server_default=func.now()
+        DateTime(timezone=True), nullable=False, default=utc_now, server_default=func.now()
     )
 
 
@@ -83,7 +79,7 @@ class RolePermission(Base):
         UUID(as_uuid=True), ForeignKey("permissions.id", ondelete="CASCADE"), nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utc_now, server_default=func.now()
+        DateTime(timezone=True), nullable=False, default=utc_now, server_default=func.now()
     )
 
     role: Mapped["Role"] = relationship(back_populates="role_permissions")
@@ -111,13 +107,13 @@ class User(Base):
     )
     is_bootstrap_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utc_now, server_default=func.now()
+        DateTime(timezone=True), nullable=False, default=utc_now, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=_utc_now,
-        onupdate=_utc_now,
+        default=utc_now,
+        onupdate=utc_now,
         server_default=func.now(),
     )
     activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -148,7 +144,7 @@ class UserRole(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     assigned_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utc_now, server_default=func.now()
+        DateTime(timezone=True), nullable=False, default=utc_now, server_default=func.now()
     )
 
     user: Mapped["User"] = relationship(foreign_keys=[user_id], back_populates="user_roles")
@@ -177,7 +173,7 @@ class UserPermissionOverride(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utc_now, server_default=func.now()
+        DateTime(timezone=True), nullable=False, default=utc_now, server_default=func.now()
     )
 
 
@@ -194,13 +190,13 @@ class DeveloperAccount(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     is_bootstrap: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utc_now, server_default=func.now()
+        DateTime(timezone=True), nullable=False, default=utc_now, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=_utc_now,
-        onupdate=_utc_now,
+        default=utc_now,
+        onupdate=utc_now,
         server_default=func.now(),
     )
 
@@ -235,5 +231,5 @@ class SessionRecord(Base):
     ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
     user_agent: Mapped[str | None] = mapped_column(String(512), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utc_now, server_default=func.now()
+        DateTime(timezone=True), nullable=False, default=utc_now, server_default=func.now()
     )
