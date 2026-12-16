@@ -205,6 +205,32 @@ export function AppShell({
               </Link>
             );
           })}
+          {user.permissions.includes("admin.user:read:all") && (
+            <>
+              <div
+                style={{
+                  height: "1px",
+                  backgroundColor: "var(--color-hairline-soft)",
+                  margin: "6px 4px",
+                }}
+              />
+              <Link
+                href="/admin/users"
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: "var(--rounded-sm)",
+                  fontSize: "14px",
+                  fontWeight: pathname.startsWith("/admin") ? 600 : 500,
+                  color: pathname.startsWith("/admin") ? "var(--color-ink)" : "var(--color-body)",
+                  backgroundColor: pathname.startsWith("/admin")
+                    ? "var(--color-canvas)"
+                    : "transparent",
+                }}
+              >
+                Account Management
+              </Link>
+            </>
+          )}
         </nav>
 
         <main style={{ display: "grid", gap: "24px" }}>{children(user)}</main>

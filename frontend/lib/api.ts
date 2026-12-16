@@ -116,3 +116,165 @@ export function fetchBusinessOverview(): Promise<BusinessOverview> {
     method: "GET",
   });
 }
+
+export interface PermissionOverrideSummary {
+  permission_code: string;
+  effect: "ALLOW" | "DENY";
+  reason: string | null;
+  granted_by_user_id: string | null;
+  created_at: string;
+}
+
+export interface AdminUserDetail extends UserIdentity {
+  is_bootstrap_admin: boolean;
+  activated_at: string | null;
+  deactivated_at: string | null;
+  overrides: PermissionOverrideSummary[];
+  active_session_count: number;
+}
+
+export interface AdminUserListResponse {
+  users: AdminUserDetail[];
+  total: number;
+}
+
+export interface RoleCatalogItem {
+  id: string;
+  name: string;
+  description: string | null;
+  permissions: string[];
+}
+
+export interface PermissionCatalogItem {
+  id: string;
+  code: string;
+  resource: string;
+  action: string;
+  scope: string;
+  description: string | null;
+}
+
+export interface AdminCatalog {
+  roles: RoleCatalogItem[];
+  departments: DepartmentSummary[];
+  permissions: PermissionCatalogItem[];
+}
+
+export interface AccessRecoveryResponse {
+  user_id: string;
+  email: string;
+  revoked_sessions: number;
+  temporary_password: string;
+}
+
+export interface AuditEventItem {
+  event_id: string;
+  event_type: string;
+  occurred_at: string;
+  actor_type: string;
+  actor_id: string;
+  effective_role: string | null;
+  resource_type: string | null;
+  resource_id: string | null;
+  action: string;
+  outcome: string;
+  authorization_decision: string;
+  correlation_id: string | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface UserAuditResponse {
+  user_id: string;
+  events: AuditEventItem[];
+}
+
+export function fetchAdminCatalog(): Promise<AdminCatalog> {
+  return requestJson<AdminCatalog>("/api/admin/catalog", { method: "GET" });
+}
+
+export function fetchAdminUsers(params?: {
+  status?: string;
+  role?: string;
+  department_code?: string;
+  search?: string;
+}): Promise<AdminUserListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set("status", params.status);
+  if (params?.role) qs.set("role", params.role);
+  if (params?.department_code) qs.set("department_code", params.department_code);
+  if (params?.search) qs.set("search", params.search);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<AdminUserListResponse>(`/api/admin/users${suffix}`, { method: "GET" });
+}
+
+export function activateAdminUser(
+  userId: string,
+  payload: { roles: string[]; department_code: string | null },
+): Promise<AdminUserDetail> {
+  return requestJson<AdminUserDetail>(`/api/admin/users/${userId}/activate`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deactivateAdminUser(userId: string): Promise<AdminUserDetail> {
+  return requestJson<AdminUserDetail>(`/api/admin/users/${userId}/deactivate`, {
+    method: "POST",
+  });
+}
+
+export function reactivateAdminUser(userId: string): Promise<AdminUserDetail> {
+  return requestJson<AdminUserDetail>(`/api/admin/users/${userId}/reactivate`, {
+    method: "POST",
+  });
+}
+
+export function assignUserRoles(userId: string, roles: string[]): Promise<AdminUserDetail> {
+  return requestJson<AdminUserDetail>(`/api/admin/users/${userId}/roles`, {
+    method: "PUT",
+    body: JSON.stringify({ roles }),
+  });
+}
+
+export function assignUserDepartment(
+  userId: string,
+  department_code: string | null,
+): Promise<AdminUserDetail> {
+  return requestJson<AdminUserDetail>(`/api/admin/users/${userId}/department`, {
+    method: "PATCH",
+    body: JSON.stringify({ department_code }),
+  });
+}
+
+export function setPermissionOverride(
+  userId: string,
+  payload: { permission_code: string; effect: "ALLOW" | "DENY"; reason?: string | null },
+): Promise<AdminUserDetail> {
+  return requestJson<AdminUserDetail>(`/api/admin/users/${userId}/permission-overrides`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function removePermissionOverride(
+  userId: string,
+  permissionCode: string,
+): Promise<AdminUserDetail> {
+  return requestJson<AdminUserDetail>(
+    `/api/admin/users/${userId}/permission-overrides/${encodeURIComponent(permissionCode)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function initiateAccessRecovery(userId: string): Promise<AccessRecoveryResponse> {
+  return requestJson<AccessRecoveryResponse>(`/api/admin/users/${userId}/access-recovery`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export function fetchUserAudit(userId: string): Promise<UserAuditResponse> {
+  return requestJson<UserAuditResponse>(`/api/admin/users/${userId}/audit`, {
+    method: "GET",
+  });
+}

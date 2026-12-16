@@ -1,3 +1,4 @@
+from collections.abc import Callable
 import uuid
 from dataclasses import dataclass
 
@@ -6,12 +7,14 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from app.auth.rbac import has_permission
 from app.auth.service import build_user_identity
 from app.core.config import get_settings
 from app.core.security import BUSINESS_JWT_AUDIENCE, decode_access_token, hash_token
 from app.db.models import Role, RolePermission, SessionRecord, User, UserRole
 from app.db.session import get_db, utc_now
 from app.schemas.auth import UserIdentityResponse
+from app.services.audit import record_audit_event
 
 
 @dataclass(frozen=True)
@@ -114,3 +117,45 @@ def get_current_active_user(
         )
 
     return ctx
+
+
+def require_permission(
+    permission_code: str,
+) -> Callable[..., AuthenticatedBusinessContext]:
+    """FastAPI dependency enforcing an action-level permission on an active business user."""
+
+    def _dependency(
+        request: Request,
+        ctx: AuthenticatedBusinessContext = Depends(get_current_active_user),
+        db: Session = Depends(get_db),
+    ) -> AuthenticatedBusinessContext:
+        if has_permission(ctx.identity, permission_code):
+            return ctx
+
+        record_audit_event(
+            db,
+            event_type="authz.denied",
+            actor_type="user",
+            actor_id=str(ctx.user.id),
+            authenticated_user_id=ctx.user.id,
+            effective_role=ctx.identity.roles[0] if ctx.identity.roles else None,
+            session_id=ctx.session.id,
+            action=permission_code,
+            outcome="denied",
+            authorization_decision="deny",
+            resource_type="endpoint",
+            resource_id=request.url.path,
+            correlation_id=getattr(request.state, "correlation_id", None),
+            metadata={"required_permission": permission_code},
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "message": f"Missing required permission: {permission_code}",
+                "code": "PERMISSION_DENIED",
+                "permission": permission_code,
+            },
+        )
+
+    return _dependency

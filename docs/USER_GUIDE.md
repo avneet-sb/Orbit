@@ -46,3 +46,17 @@ Once signed in, you land on the **Acme Technologies Dashboard** (`/dashboard`), 
 - **Task Management (`/tasks`):** Project and team task tracking.
 - **IT Service Desk (`/tickets`):** Support tickets and simulated resource access requests.
 - **Employee Directory (`/directory`):** Acme Technologies colleague and department lookup.
+- **Account Management (`/admin/users`):** Available to users with `admin.user:read:all` (Super Admin) to filter accounts, approve pending users, deactivate/reactivate accounts, assign roles and departments, manage permission overrides, initiate access recovery, and inspect user audit activity.
+
+---
+
+## 5. Super Admin Account Management (`/admin/users`)
+
+Super Admins can manage Acme Technologies user lifecycles and permissions from **Account Management**:
+
+1. **Approve pending users:** Filter by `PENDING`, select the user, choose their initial role(s) and department, and click **Approve & Activate**.
+2. **Assign roles & departments:** Update a user's business role(s) or department at any time; changes take effect immediately.
+3. **Permission overrides:** Apply explicit `ALLOW` or `DENY` overrides for individual permissions with an optional audit reason.
+4. **Deactivate / Reactivate:** Deactivating an account immediately revokes all active sessions for that user.
+5. **Access recovery:** Click **Initiate Access Recovery** to revoke all active sessions and generate a one-time temporary password (shown once).
+6. **Audit activity:** View recent authentication, authorization, and administrative audit events for the selected user.

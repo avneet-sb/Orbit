@@ -75,7 +75,16 @@ Environment variables (`ORBIT_BOOTSTRAP_ADMIN_*` and `ORBIT_BOOTSTRAP_DEV_*`) ar
 - **Registration (`POST /api/auth/register`):** Creates `User` in `PENDING` status with scrypt password hashing (`backend/app/core/security.py`). `RegisterRequest` uses `extra="forbid"` to reject any client-supplied role, status, or privilege fields.
 - **Session Auth (`POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`):** Issues an `HttpOnly` JWT cookie (`orbit_business_session`, `aud="orbit-business"`, `iss="orbit"`) bound to a server-side `sessions` row (`token_hash` = SHA-256). `get_current_active_user` checks both `sessions.revoked_at`/`expires_at` and live `users.status == "ACTIVE"` on every request so deactivated users are immediately rejected.
 - **Correlation & Audit:** `correlation_id_middleware` in `backend/app/main.py` attaches `X-Correlation-ID` to every request/response. Registration, login (success/failure/denied), and logout emit durable `audit_events` with `session_id` and `correlation_id`.
-- **Frontend Tester Shell:** `/login`, `/register`, `/pending`, `/dashboard`, and module placeholders (`/chat`, `/knowledge`, `/email`, `/tasks`, `/tickets`, `/directory`) built with the design-system tokens in `frontend/app/globals.css`.
+- **Frontend Tester Shell:** `/login`, `/register`, `/pending`, `/dashboard`, `/admin/users`, and module placeholders (`/chat`, `/knowledge`, `/email`, `/tasks`, `/tickets`, `/directory`) built with the design-system tokens in `frontend/app/globals.css`.
+
+### Centralized RBAC Policy Layer & Super Admin Management (Phase 1 Ticket 03)
+- **Centralized Policy (`backend/app/auth/rbac.py` & `backend/app/auth/dependencies.py`):** `has_permission`, `check_resource_access`, and `require_permission("<permission_code>")` enforce active account status, action-level permissions, and `own` / `department` / org-wide scopes, denying by default and auditing `authz.denied` on rejection.
+- **Super Admin APIs (`backend/app/api/admin.py`, `backend/app/services/admin.py`):**
+  - `GET /api/admin/catalog`, `GET /api/admin/users`, `GET /api/admin/users/{user_id}` (`admin.user:read:all`)
+  - `POST /api/admin/users/{user_id}/activate`, `deactivate`, `reactivate`, `PATCH /api/admin/users/{user_id}/department`, `POST /api/admin/users/{user_id}/access-recovery` (`admin.user:manage:all`)
+  - `PUT /api/admin/users/{user_id}/roles`, `PUT /api/admin/users/{user_id}/permission-overrides`, `DELETE /api/admin/users/{user_id}/permission-overrides/{permission_code}` (`admin.role:assign:all`)
+  - `GET /api/admin/users/{user_id}/audit` (`admin.user:read:all`)
+- **Permission-Driven UI:** `AppShell` and `/admin/users` gate navigation and actions on `user.permissions` rather than hardcoded role names.
 
 ## 3. Planned & Deferred Functionality
 

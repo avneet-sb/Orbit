@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from app.auth.dependencies import AuthenticatedBusinessContext, get_current_active_user
+from app.auth.rbac import has_permission
 
 router = APIRouter(prefix="/api/business", tags=["business"])
 
@@ -30,11 +31,7 @@ def get_business_overview(
     ctx: AuthenticatedBusinessContext = Depends(get_current_active_user),
 ) -> BusinessOverviewResponse:
     """Return the Acme Technologies workspace overview for an active authenticated user."""
-    return BusinessOverviewResponse(
-        organization="Acme Technologies",
-        user_full_name=ctx.identity.full_name,
-        roles=ctx.identity.roles,
-        modules=[
+    modules = [
             ModuleSummary(
                 key="chat",
                 name="Orbit Chat",
@@ -77,5 +74,20 @@ def get_business_overview(
                 href="/directory",
                 status="Module placeholder",
             ),
-        ],
+        ]
+    if has_permission(ctx.identity, "admin.user:read:all"):
+        modules.append(
+            ModuleSummary(
+                key="admin",
+                name="Account Management",
+                description="Approve pending accounts, assign roles, and manage RBAC overrides.",
+                href="/admin/users",
+                status="Admin console",
+            )
+        )
+    return BusinessOverviewResponse(
+        organization="Acme Technologies",
+        user_full_name=ctx.identity.full_name,
+        roles=ctx.identity.roles,
+        modules=modules,
     )

@@ -1,6 +1,6 @@
 # Orbit RBAC Matrix
 
-> **Status:** Phase 1 baseline seeded (`backend/app/db/seed.py`). Runtime HTTP/API enforcement and Super Admin management endpoints are implemented in Tickets 02–04.
+> **Status:** Enforced server-side via `backend/app/auth/rbac.py` and `require_permission` (`backend/app/auth/dependencies.py`), with Super Admin management endpoints in `backend/app/api/admin.py`.
 
 ## Identity Planes
 
@@ -51,3 +51,9 @@ Orbit strictly separates two identity planes:
 ## Per-User Permission Overrides
 
 `user_permission_overrides` supports explicit `ALLOW` or `DENY` overrides per `(user_id, permission_id)` with an audit reason and `granted_by_user_id`. Explicit `DENY` takes precedence over role grants.
+
+## Scope & Enforcement Rules
+
+- **Active status required:** `PENDING` and `DEACTIVATED` accounts are denied by default (`has_permission` and `check_resource_access` return `False` / `account_not_active`).
+- **Action-level dependencies:** Protected FastAPI routes use `Depends(require_permission("<permission_code>"))`; unauthorized requests emit `authz.denied` audit events with `authorization_decision="deny"`.
+- **Resource & department scope:** `check_resource_access` enforces `own` (actor `id` must match `resource_owner_id`), `department` (actor `department` must match `resource_department_id` or `resource_department_code`), and org-wide scopes (`company`, `hr`, `it`, `all`).
