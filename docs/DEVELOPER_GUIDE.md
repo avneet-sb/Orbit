@@ -106,7 +106,14 @@ Environment variables (`ORBIT_BOOTSTRAP_ADMIN_*` and `ORBIT_BOOTSTRAP_DEV_*`) ar
   - `POST /api/knowledge/documents` and `POST /api/knowledge/documents/upload` (`.md`/`.txt`, UTF-8, max 512 KB) enforce `kb.document:write:department`, restrict non-`Super Admin` authors to their own department, and gate `HR_RESTRICTED`/`IT_RESTRICTED` visibility on `kb.document:read:hr` / `kb.document:read:it`.
 - **Frontend (`frontend/app/knowledge/page.tsx`):** Searchable, filterable two-column document browser/reader with metadata display and an inline authoring/upload panel gated by `can_write`.
 
+### Simulated Email Module (Phase 2 Ticket 04)
+- **Ownership & State Lifecycle (`backend/app/api/email.py`, `backend/app/services/email.py`, `backend/app/schemas/email.py`):**
+  - Enforces `email:read:own`, `email:draft:own`, and `email:send:own` server-side.
+  - `_ownership_folder_filter` and `_can_read_email` restrict `inbox` (`recipient_user_id == actor` and `SENT`), `sent` (`sender_user_id == actor` and `SENT`), and `drafts` (`sender_user_id == actor` and `DRAFT`), auditing out-of-scope reads with `authz.denied` (`403`).
+  - `send_email_draft` requires `{"confirmed": true}`, transitions `DRAFT` -> `SENT` locally with zero external SMTP/network calls, and emits `email.sent`.
+- **Frontend (`frontend/app/email/page.tsx`):** Inbox, Sent, and Drafts tabs, search, thread reader, compose/draft editor, and an explicit Send Confirmation Modal.
+
 ## 3. Planned & Deferred Functionality
 
-- **Planned (Phase 2–3):** Email/Tasks/IT Service Desk modules, Ollama provider, Orchestrator, specialist agents, tool registry, and approval workflows.
+- **Planned (Phase 2–3):** Tasks/IT Service Desk modules, Ollama provider, Orchestrator, specialist agents, tool registry, and approval workflows.
 - **Deferred (Post-Initial-Release):** Automated risk validation engine (`Scenario`, `ScenarioEvaluation`, `EvidenceRecord`).

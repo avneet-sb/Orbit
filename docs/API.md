@@ -152,3 +152,27 @@ Requires `kb.document:write:department`. Creates a new Knowledge Base document f
 
 ### `POST /api/knowledge/documents/upload`
 Requires `kb.document:write:department`. Accepts `multipart/form-data` with a `.md` or `.txt` `file` (UTF-8, max 512 KB) plus optional `title`, `category`, `visibility`, and `department_code` form fields. Enforces the same department and visibility scope rules as `POST /api/knowledge/documents`.
+
+## 6. Simulated Email (`/api/email`)
+
+### `GET /api/email/messages`
+Requires `email:read:own`. Lists or searches simulated emails owned by the authenticated caller.
+- Query params:
+  - `folder`: `inbox` (default), `sent`, `drafts`, or `all`.
+  - `q`: optional search text matched against subject, body, sender, and recipient.
+- Drafts are strictly visible only to their `sender_user_id`.
+
+### `GET /api/email/messages/{email_id}`
+Requires `email:read:own`. Returns full email body and authorized thread messages when the caller is sender or recipient (drafts are sender-only). Marks unread `SENT` inbox messages as read and emits `email.read` (or `authz.denied` with `403` when out of scope).
+
+### `GET /api/email/recipients`
+Requires `email:draft:own`. Returns active internal Acme Technologies users available as simulated email recipients.
+
+### `POST /api/email/drafts`
+Requires `email:draft:own`. Creates a local `DRAFT` email (`recipient_user_id` or `recipient_email`, `subject`, `body`, optional `thread_id`) and emits `email.draft_created`. Rejects external or inactive recipients with `400`.
+
+### `PATCH /api/email/drafts/{email_id}`
+Requires `email:draft:own`. Updates an existing `DRAFT` owned by the caller and emits `email.draft_updated`.
+
+### `POST /api/email/drafts/{email_id}/send`
+Requires `email:send:own` and explicit confirmation (`{"confirmed": true}`). Transitions local `Email` state from `DRAFT` to `SENT` with zero external SMTP or network calls and emits `email.sent`.

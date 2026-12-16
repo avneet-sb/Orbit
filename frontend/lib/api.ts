@@ -609,3 +609,109 @@ export async function uploadKnowledgeDocument(formData: FormData): Promise<Knowl
 
   return (await res.json()) as KnowledgeDocumentDetail;
 }
+
+export type EmailFolder = "inbox" | "sent" | "drafts" | "all";
+
+export interface EmailParticipantRef {
+  id: string;
+  full_name: string;
+  email: string;
+}
+
+export interface EmailSummary {
+  id: string;
+  thread_id: string;
+  sender: EmailParticipantRef;
+  recipient: EmailParticipantRef;
+  subject: string;
+  snippet: string;
+  status: string;
+  is_read: boolean;
+  sent_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EmailDetail extends EmailSummary {
+  body: string;
+  thread_messages: EmailSummary[];
+}
+
+export interface EmailListResponse {
+  messages: EmailSummary[];
+  total: number;
+  folder: string;
+  can_draft: boolean;
+  can_send: boolean;
+}
+
+export interface EmailRecipientOption {
+  id: string;
+  full_name: string;
+  email: string;
+  department_name: string | null;
+}
+
+export interface EmailRecipientsResponse {
+  recipients: EmailRecipientOption[];
+}
+
+export function fetchEmailMessages(params?: {
+  folder?: EmailFolder;
+  q?: string;
+}): Promise<EmailListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.folder) qs.set("folder", params.folder);
+  if (params?.q) qs.set("q", params.q);
+  const query = qs.toString();
+  return requestJson<EmailListResponse>(`/api/email/messages${query ? `?${query}` : ""}`, {
+    method: "GET",
+  });
+}
+
+export function fetchEmailDetail(emailId: string): Promise<EmailDetail> {
+  return requestJson<EmailDetail>(`/api/email/messages/${emailId}`, {
+    method: "GET",
+  });
+}
+
+export function fetchEmailRecipients(): Promise<EmailRecipientsResponse> {
+  return requestJson<EmailRecipientsResponse>("/api/email/recipients", {
+    method: "GET",
+  });
+}
+
+export function createEmailDraft(payload: {
+  recipient_user_id?: string;
+  recipient_email?: string;
+  subject: string;
+  body: string;
+  thread_id?: string;
+}): Promise<EmailDetail> {
+  return requestJson<EmailDetail>("/api/email/drafts", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateEmailDraft(
+  emailId: string,
+  payload: {
+    recipient_user_id?: string;
+    recipient_email?: string;
+    subject?: string;
+    body?: string;
+  },
+): Promise<EmailDetail> {
+  return requestJson<EmailDetail>(`/api/email/drafts/${emailId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function sendEmailDraft(emailId: string, confirmed: boolean): Promise<EmailDetail> {
+  return requestJson<EmailDetail>(`/api/email/drafts/${emailId}/send`, {
+    method: "POST",
+    body: JSON.stringify({ confirmed }),
+  });
+}

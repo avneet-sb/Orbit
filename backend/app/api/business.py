@@ -51,7 +51,7 @@ def get_business_overview(
                 name="Email",
                 description="Review internal messages, draft replies, and send updates.",
                 href="/email",
-                status="Module placeholder",
+                status="Active",
             ),
             ModuleSummary(
                 key="tasks",

@@ -9,11 +9,17 @@ from app.api.auth import router as auth_router
 from app.api.business import router as business_router
 from app.api.developer import router as developer_router
 from app.api.directory import router as directory_router
+from app.api.email import router as email_router
 from app.api.health import router as health_router
 from app.api.knowledge import router as knowledge_router
 from app.core.config import get_settings
 from app.services.admin import AdminNotFoundError, AdminValidationError
 from app.services.directory import DirectoryNotFoundError
+from app.services.email import (
+    EmailForbiddenError,
+    EmailNotFoundError,
+    EmailValidationError,
+)
 from app.services.knowledge import (
     KnowledgeForbiddenError,
     KnowledgeNotFoundError,
@@ -53,6 +59,7 @@ app.include_router(business_router)
 app.include_router(admin_router)
 app.include_router(developer_router)
 app.include_router(directory_router)
+app.include_router(email_router)
 app.include_router(knowledge_router)
 
 
@@ -69,6 +76,21 @@ def admin_validation_handler(_request: Request, exc: AdminValidationError) -> JS
 @app.exception_handler(DirectoryNotFoundError)
 def directory_not_found_handler(_request: Request, exc: DirectoryNotFoundError) -> JSONResponse:
     return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+
+
+@app.exception_handler(EmailNotFoundError)
+def email_not_found_handler(_request: Request, exc: EmailNotFoundError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+
+
+@app.exception_handler(EmailForbiddenError)
+def email_forbidden_handler(_request: Request, exc: EmailForbiddenError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"detail": str(exc)})
+
+
+@app.exception_handler(EmailValidationError)
+def email_validation_handler(_request: Request, exc: EmailValidationError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"detail": str(exc)})
 
 
 @app.exception_handler(KnowledgeNotFoundError)

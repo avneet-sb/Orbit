@@ -80,3 +80,8 @@ All active Acme Technologies users can search and read authorized documentation 
 1. **Search & filter:** Search by keywords across document titles, categories, and body content, and filter by category, visibility scope, or department.
 2. **Read & inspect metadata:** Select any document to view its full content alongside metadata (department, owner, visibility scope, category, version, and last updated date). Only documents within your permitted scope (`Company`, your own `Department`, and `HR Restricted` / `IT Restricted` / `Role Restricted` when authorized) are visible.
 3. **Create or upload documents:** Users with authoring permissions (`Manager`, `HR Admin`, `IT Admin`, `Super Admin`) can click **+ New Document** to either write Markdown/plain text directly or upload a `.md` or `.txt` file within their permitted department and visibility scope.
+
+### Using Simulated Email (`/email`)
+1. **Browse folders & search:** Switch between **Inbox**, **Sent**, and **Drafts**, and search across subjects, message bodies, senders, and recipients. You can only view emails where you are the sender or recipient (drafts are visible only to you).
+2. **Read threads & reply:** Select any message to view its full content and authorized thread history, or click **Reply** to draft a response in the same thread.
+3. **Compose, save draft, & send:** Click **Compose Email**, choose an internal Acme Technologies colleague, enter a subject and message, and click **Save Draft** or **Send Email...**. Sending opens a confirmation modal and updates Orbit's local simulated email state without sending external emails.
