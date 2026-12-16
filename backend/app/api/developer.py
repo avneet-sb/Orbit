@@ -1,0 +1,201 @@
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy.orm import Session
+
+from app.api.health import HealthResponse, get_health
+from app.auth.dependencies import (
+    AuthenticatedDeveloperContext,
+    get_current_active_developer,
+    resolve_developer_session,
+)
+from app.auth.service import InvalidCredentialsError
+from app.core.config import get_settings
+from app.db.session import get_db
+from app.schemas.auth import LogoutResponse
+from app.schemas.developer import (
+    DeveloperAuditEventsResponse,
+    DeveloperAuthSessionResponse,
+    DeveloperConsoleOverviewResponse,
+    DeveloperIdentityResponse,
+    DeveloperLoginRequest,
+    DeveloperTesterOverviewResponse,
+)
+from app.services.developer import (
+    DeveloperAccountInactiveError,
+    build_developer_overview,
+    list_developer_audit_events,
+    list_developer_tester_overview,
+    login_developer,
+    logout_developer_session,
+    record_console_inspection,
+)
+
+router = APIRouter(prefix="/api/developer", tags=["developer"])
+
+
+def _get_correlation_id(request: Request) -> str | None:
+    return getattr(request.state, "correlation_id", None)
+
+
+@router.post("/auth/login", response_model=DeveloperAuthSessionResponse)
+def developer_login(
+    payload: DeveloperLoginRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> DeveloperAuthSessionResponse:
+    """Authenticate an active DeveloperAccount and set an isolated HttpOnly JWT cookie."""
+    try:
+        result = login_developer(
+            db,
+            username_or_email=payload.username_or_email,
+            password=payload.password,
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+            correlation_id=_get_correlation_id(request),
+        )
+    except InvalidCredentialsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(exc),
+        ) from exc
+    except DeveloperAccountInactiveError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"message": str(exc), "code": "DEVELOPER_ACCOUNT_INACTIVE"},
+        ) from exc
+
+    settings = get_settings()
+    response.set_cookie(
+        key=settings.developer_jwt_cookie_name,
+        value=result.token,
+        httponly=True,
+        samesite="lax",
+        secure=settings.jwt_cookie_secure,
+        path="/",
+        max_age=settings.jwt_access_token_expire_minutes * 60,
+    )
+    return DeveloperAuthSessionResponse(
+        developer=result.identity,
+        session_id=result.session.id,
+    )
+
+
+@router.post("/auth/logout", response_model=LogoutResponse)
+def developer_logout(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> LogoutResponse:
+    """Revoke the active Developer session and clear the developer session cookie."""
+    ctx = resolve_developer_session(request, db)
+    if ctx is not None:
+        logout_developer_session(
+            db,
+            session=ctx.session,
+            developer=ctx.developer,
+            correlation_id=_get_correlation_id(request),
+        )
+
+    settings = get_settings()
+    response.delete_cookie(key=settings.developer_jwt_cookie_name, path="/")
+    return LogoutResponse()
+
+
+@router.get("/auth/me", response_model=DeveloperIdentityResponse)
+def developer_me(
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+) -> DeveloperIdentityResponse:
+    """Return the authenticated Developer's identity."""
+    return ctx.identity
+
+
+@router.get("/overview", response_model=DeveloperConsoleOverviewResponse)
+def developer_overview(
+    request: Request,
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperConsoleOverviewResponse:
+    """Return consolidated operational overview for the Developer Console."""
+    overview = build_developer_overview(db, developer=ctx.developer)
+    record_console_inspection(
+        db,
+        developer=ctx.developer,
+        session=ctx.session,
+        action="inspect_console_overview",
+        resource_type="developer_console",
+        correlation_id=_get_correlation_id(request),
+    )
+    return overview
+
+
+@router.get("/health", response_model=HealthResponse)
+def developer_health(
+    request: Request,
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> HealthResponse:
+    """Return service health checks for the Developer Console."""
+    health = get_health()
+    record_console_inspection(
+        db,
+        developer=ctx.developer,
+        session=ctx.session,
+        action="inspect_health",
+        resource_type="service_health",
+        correlation_id=_get_correlation_id(request),
+    )
+    return health
+
+
+@router.get("/audit-events", response_model=DeveloperAuditEventsResponse)
+def developer_audit_events(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    event_type: str | None = Query(default=None),
+    actor_type: str | None = Query(default=None),
+    outcome: str | None = Query(default=None),
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperAuditEventsResponse:
+    """Inspect recent durable audit events with sensitive metadata redacted."""
+    result = list_developer_audit_events(
+        db,
+        limit=limit,
+        event_type=event_type,
+        actor_type=actor_type,
+        outcome=outcome,
+    )
+    record_console_inspection(
+        db,
+        developer=ctx.developer,
+        session=ctx.session,
+        action="inspect_audit_events",
+        resource_type="audit_events",
+        correlation_id=_get_correlation_id(request),
+        metadata={
+            "limit": limit,
+            "event_type": event_type,
+            "actor_type": actor_type,
+            "outcome": outcome,
+        },
+    )
+    return result
+
+
+@router.get("/users", response_model=DeveloperTesterOverviewResponse)
+def developer_users(
+    request: Request,
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperTesterOverviewResponse:
+    """Inspect business/tester account status overview without raw credentials."""
+    result = list_developer_tester_overview(db)
+    record_console_inspection(
+        db,
+        developer=ctx.developer,
+        session=ctx.session,
+        action="inspect_tester_accounts",
+        resource_type="users",
+        correlation_id=_get_correlation_id(request),
+    )
+    return result

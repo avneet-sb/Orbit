@@ -44,3 +44,18 @@
 
 ### Next Task
 - Phase 1 — Ticket 03: Centralized RBAC policy layer & Super Admin account management.
+
+## Phase 1 — Ticket 04: Separate Developer Identity, Protected Developer Console Shell & Cross-Plane Isolation
+
+**Status:** Complete and verified
+
+### Implemented
+- Isolated Developer JWT audience (`DEVELOPER_JWT_AUDIENCE = "orbit-developer"`) and cookie (`orbit_developer_session`) in `backend/app/core/security.py` and `backend/app/core/config.py`.
+- Developer schemas (`backend/app/schemas/developer.py`), service (`backend/app/services/developer.py`), dependencies (`resolve_developer_session`, `get_current_active_developer` in `backend/app/auth/dependencies.py`), and routes (`backend/app/api/developer.py` wired in `backend/app/main.py`).
+- Protected Developer Console endpoints (`/api/developer/auth/*`, `/overview`, `/health`, `/audit-events`, `/users`) with sensitive metadata redaction, durable `developer.*` audit events, and zero automated validation/scoring fields.
+- Cross-plane isolation and Developer Console integration tests in `backend/tests/test_developer_console.py`.
+- Separate `/developer/login` and `/developer` Console UI (`frontend/app/developer/login/page.tsx`, `frontend/app/developer/page.tsx`, `frontend/lib/api.ts`) with no discovery paths in tester-facing navigation.
+- Documentation updates in `docs/API.md`, `docs/DEVELOPER_GUIDE.md`, and `docs/IMPLEMENTATION_LOG.md`.
+
+### Next Task
+- Phase 2: Acme Technologies seed data and business modules.

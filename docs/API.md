@@ -75,3 +75,42 @@ Requires an authenticated `ACTIVE` business user. Returns the Acme Technologies 
 - **Responses:**
   - `200 OK`: `{ "organization": "Acme Technologies", "user_full_name": "...", "roles": [...], "modules": [...] }`.
   - `401 Unauthorized` / `403 Forbidden`: Unauthenticated, pending, or deactivated users.
+
+---
+
+## 4. Developer Console (`/api/developer/*`)
+
+Developer Console authentication is strictly isolated from Acme Technologies business authentication. It authenticates against `developer_accounts`, issues `HttpOnly` JWT cookies (`orbit_developer_session`, `aud="orbit-developer"`, `iss="orbit"`), and binds server-side rows in `sessions` with `principal_type="DEVELOPER"`. Business/tester tokens are rejected (`401`) on all `/api/developer/*` routes, and Developer tokens are rejected (`401`) on all business/admin routes.
+
+### `POST /api/developer/auth/login`
+Authenticates an active `DeveloperAccount` by username or email and sets the `orbit_developer_session` `HttpOnly` cookie.
+
+- **Request body:**
+  ```json
+  {
+    "username_or_email": "orbit-dev",
+    "password": "DevPassword123!"
+  }
+  ```
+- **Responses:**
+  - `200 OK`: `{ "developer": <DeveloperIdentityResponse>, "session_id": "<uuid>" }`. Emits `developer.login`.
+  - `401 Unauthorized`: Invalid credentials. Emits `developer.login_failed`.
+  - `403 Forbidden`: Developer account is deactivated (`detail.code = "DEVELOPER_ACCOUNT_INACTIVE"`). Emits `developer.login_denied`.
+
+### `POST /api/developer/auth/logout`
+Revokes the active Developer session (`revoked_at` set), emits `developer.logout`, and clears `orbit_developer_session`.
+
+### `GET /api/developer/auth/me`
+Returns the authenticated Developer's identity (`DeveloperIdentityResponse`).
+
+### `GET /api/developer/overview`
+Returns consolidated operational telemetry (`developer`, `environment`, `health`, `user_counts`, `recent_audit_count`). Emits `developer.console_inspected` (`action="inspect_console_overview"`).
+
+### `GET /api/developer/health`
+Returns service health checks (`api`, `database`, `ollama`). Emits `developer.console_inspected` (`action="inspect_health"`).
+
+### `GET /api/developer/audit-events`
+Returns recent durable audit events (`limit`, optional `event_type`, `actor_type`, `outcome` filters) with sensitive metadata keys redacted to `"[REDACTED]"`. Emits `developer.console_inspected` (`action="inspect_audit_events"`).
+
+### `GET /api/developer/users`
+Returns business/tester account lifecycle summary counts (`total`, `pending`, `active`, `deactivated`) and redacted account summaries (never exposing password or session hashes). Emits `developer.console_inspected` (`action="inspect_tester_accounts"`).

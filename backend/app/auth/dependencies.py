@@ -10,11 +10,25 @@ from sqlalchemy.orm import Session, selectinload
 from app.auth.rbac import has_permission
 from app.auth.service import build_user_identity
 from app.core.config import get_settings
-from app.core.security import BUSINESS_JWT_AUDIENCE, decode_access_token, hash_token
-from app.db.models import Role, RolePermission, SessionRecord, User, UserRole
+from app.core.security import (
+    BUSINESS_JWT_AUDIENCE,
+    DEVELOPER_JWT_AUDIENCE,
+    decode_access_token,
+    hash_token,
+)
+from app.db.models import (
+    DeveloperAccount,
+    Role,
+    RolePermission,
+    SessionRecord,
+    User,
+    UserRole,
+)
 from app.db.session import get_db, utc_now
 from app.schemas.auth import UserIdentityResponse
+from app.schemas.developer import DeveloperIdentityResponse
 from app.services.audit import record_audit_event
+from app.services.developer import build_developer_identity
 
 
 @dataclass(frozen=True)
@@ -26,16 +40,21 @@ class AuthenticatedBusinessContext:
     identity: UserIdentityResponse
 
 
-def extract_business_token(request: Request) -> str | None:
-    """Extract JWT from the HttpOnly business session cookie or Authorization Bearer header."""
-    settings = get_settings()
-    cookie_token = request.cookies.get(settings.jwt_cookie_name)
+def _extract_cookie_or_bearer(request: Request, cookie_name: str) -> str | None:
+    """Extract JWT from the named HttpOnly cookie or Authorization Bearer header."""
+    cookie_token = request.cookies.get(cookie_name)
     if cookie_token:
         return cookie_token
     auth_header = request.headers.get("Authorization")
     if auth_header and auth_header.startswith("Bearer "):
         return auth_header.removeprefix("Bearer ").strip() or None
     return None
+
+
+def extract_business_token(request: Request) -> str | None:
+    """Extract JWT from the HttpOnly business session cookie or Authorization Bearer header."""
+    settings = get_settings()
+    return _extract_cookie_or_bearer(request, settings.jwt_cookie_name)
 
 
 def resolve_business_session(
@@ -169,3 +188,82 @@ def require_permission(
         return enforce_permission(request, ctx, db, permission_code)
 
     return _dependency
+
+
+@dataclass(frozen=True)
+class AuthenticatedDeveloperContext:
+    """Authenticated isolated Developer account and server-side session."""
+
+    developer: DeveloperAccount
+    session: SessionRecord
+    identity: DeveloperIdentityResponse
+
+
+def extract_developer_token(request: Request) -> str | None:
+    """Extract JWT from the HttpOnly developer session cookie or Authorization Bearer header."""
+    settings = get_settings()
+    return _extract_cookie_or_bearer(request, settings.developer_jwt_cookie_name)
+
+
+def resolve_developer_session(
+    request: Request,
+    db: Session,
+) -> AuthenticatedDeveloperContext | None:
+    """Resolve and validate the developer JWT (aud=orbit-developer) + server-side session."""
+    token = extract_developer_token(request)
+    if not token:
+        return None
+    try:
+        payload = decode_access_token(token, audience=DEVELOPER_JWT_AUDIENCE)
+        developer_id = uuid.UUID(str(payload["sub"]))
+        session_id = uuid.UUID(str(payload["sid"]))
+    except (jwt.PyJWTError, KeyError, ValueError):
+        return None
+
+    session = db.scalar(
+        select(SessionRecord).where(
+            SessionRecord.id == session_id,
+            SessionRecord.principal_type == "DEVELOPER",
+            SessionRecord.developer_account_id == developer_id,
+        )
+    )
+    if session is None or session.revoked_at is not None:
+        return None
+    if session.token_hash != hash_token(token):
+        return None
+    if session.expires_at <= utc_now():
+        return None
+
+    developer = db.scalar(
+        select(DeveloperAccount).where(DeveloperAccount.id == developer_id)
+    )
+    if developer is None:
+        return None
+
+    return AuthenticatedDeveloperContext(
+        developer=developer,
+        session=session,
+        identity=build_developer_identity(developer),
+    )
+
+
+def get_current_active_developer(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> AuthenticatedDeveloperContext:
+    """Require an authenticated, non-revoked session for an active DeveloperAccount."""
+    ctx = resolve_developer_session(request, db)
+    if ctx is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Developer authentication required.",
+        )
+    if not ctx.developer.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "message": "Developer account has been deactivated.",
+                "code": "DEVELOPER_ACCOUNT_INACTIVE",
+            },
+        )
+    return ctx

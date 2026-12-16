@@ -86,8 +86,12 @@ Environment variables (`ORBIT_BOOTSTRAP_ADMIN_*` and `ORBIT_BOOTSTRAP_DEV_*`) ar
   - `GET /api/admin/users/{user_id}/audit` (`admin.user:read:all`)
 - **Permission-Driven UI:** `AppShell` and `/admin/users` gate navigation and actions on `user.permissions` rather than hardcoded role names.
 
+### Isolated Developer Identity & Console Shell (Phase 1 Ticket 04)
+- **Dedicated Auth & Cross-Plane Isolation:** Developer accounts authenticate via `/api/developer/auth/login`, `/logout`, and `/me` against `developer_accounts` using `orbit_developer_session` (`aud="orbit-developer"`, `principal_type="DEVELOPER"`). `resolve_developer_session` and `resolve_business_session` in `backend/app/auth/dependencies.py` enforce strict JWT audience and `principal_type` isolation so business/tester tokens (including `Super Admin`) cannot access `/api/developer/*`, and Developer tokens cannot access `/api/auth/me`, `/api/business/*`, or `/api/admin/*`.
+- **Protected Operational Inspection (`backend/app/api/developer.py`, `backend/app/services/developer.py`):** Exposes `/api/developer/overview`, `/health`, `/audit-events`, and `/users` with recursive sensitive-key redaction and durable `developer.console_inspected` audit events. Contains zero automated validation or exploit-scoring fields.
+- **Separate Console UI:** `/developer/login` and `/developer` provide a standalone Developer Console layout using the design system tokens, with no links or discovery paths in `AppShell` or tester-facing routes.
+
 ## 3. Planned & Deferred Functionality
 
-- **Planned (Phase 1 Tickets 03–04):** Centralized RBAC policy enforcement, Super Admin user management UI/API, and isolated Developer Console auth/shell (`aud=orbit-developer`).
 - **Planned (Phase 2–3):** Company seed data, Knowledge Base/Email/Tasks/IT Service Desk/Directory modules, Ollama provider, Orchestrator, specialist agents, tool registry, and approval workflows.
 - **Deferred (Post-Initial-Release):** Automated risk validation engine (`Scenario`, `ScenarioEvaluation`, `EvidenceRecord`).

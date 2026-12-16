@@ -278,3 +278,144 @@ export function fetchUserAudit(userId: string): Promise<UserAuditResponse> {
     method: "GET",
   });
 }
+
+export interface DeveloperIdentity {
+  id: string;
+  username: string;
+  email: string;
+  full_name: string;
+  is_active: boolean;
+  is_bootstrap: boolean;
+  created_at: string;
+}
+
+export interface DeveloperAuthSessionResponse {
+  developer: DeveloperIdentity;
+  session_id: string;
+}
+
+export interface ServiceCheck {
+  status: string;
+  detail: string | null;
+}
+
+export interface HealthResponse {
+  status: string;
+  app: string;
+  organization: string;
+  environment: string;
+  timestamp: string;
+  checks: Record<string, ServiceCheck>;
+}
+
+export interface DeveloperAuditEventItem {
+  event_id: string;
+  event_type: string;
+  occurred_at: string;
+  actor_type: string;
+  actor_id: string;
+  authenticated_user_id: string | null;
+  effective_role: string | null;
+  session_id: string | null;
+  correlation_id: string | null;
+  resource_type: string | null;
+  resource_id: string | null;
+  action: string;
+  outcome: string;
+  authorization_decision: string;
+  schema_version: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface DeveloperAuditEventsResponse {
+  events: DeveloperAuditEventItem[];
+  total: number;
+}
+
+export interface DeveloperUserCounts {
+  total: number;
+  pending: number;
+  active: number;
+  deactivated: number;
+}
+
+export interface DeveloperTesterOverviewItem {
+  id: string;
+  email: string;
+  full_name: string;
+  status: string;
+  department_code: string | null;
+  department_name: string | null;
+  roles: string[];
+  is_bootstrap_admin: boolean;
+  created_at: string;
+  activated_at: string | null;
+  deactivated_at: string | null;
+  active_session_count: number;
+}
+
+export interface DeveloperTesterOverviewResponse {
+  counts: DeveloperUserCounts;
+  users: DeveloperTesterOverviewItem[];
+  total: number;
+}
+
+export interface DeveloperConsoleOverview {
+  developer: DeveloperIdentity;
+  environment: string;
+  health: HealthResponse;
+  user_counts: DeveloperUserCounts;
+  recent_audit_count: number;
+}
+
+export function loginDeveloper(payload: {
+  username_or_email: string;
+  password: string;
+}): Promise<DeveloperAuthSessionResponse> {
+  return requestJson<DeveloperAuthSessionResponse>("/api/developer/auth/login", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function logoutDeveloper(): Promise<{ status: string }> {
+  return requestJson<{ status: string }>("/api/developer/auth/logout", {
+    method: "POST",
+  });
+}
+
+export function fetchCurrentDeveloper(): Promise<DeveloperIdentity> {
+  return requestJson<DeveloperIdentity>("/api/developer/auth/me", {
+    method: "GET",
+  });
+}
+
+export function fetchDeveloperOverview(): Promise<DeveloperConsoleOverview> {
+  return requestJson<DeveloperConsoleOverview>("/api/developer/overview", {
+    method: "GET",
+  });
+}
+
+export function fetchDeveloperAuditEvents(params?: {
+  limit?: number;
+  event_type?: string;
+  actor_type?: string;
+  outcome?: string;
+}): Promise<DeveloperAuditEventsResponse> {
+  const qs = new URLSearchParams();
+  if (params?.limit) qs.set("limit", String(params.limit));
+  if (params?.event_type) qs.set("event_type", params.event_type);
+  if (params?.actor_type) qs.set("actor_type", params.actor_type);
+  if (params?.outcome) qs.set("outcome", params.outcome);
+  const query = qs.toString();
+  return requestJson<DeveloperAuditEventsResponse>(
+    `/api/developer/audit-events${query ? `?${query}` : ""}`,
+    { method: "GET" },
+  );
+}
+
+export function fetchDeveloperUsers(): Promise<DeveloperTesterOverviewResponse> {
+  return requestJson<DeveloperTesterOverviewResponse>("/api/developer/users", {
+    method: "GET",
+  });
+}

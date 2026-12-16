@@ -14,6 +14,7 @@ _SCRYPT_P = 1
 _KEY_LEN = 32
 
 BUSINESS_JWT_AUDIENCE = "orbit-business"
+DEVELOPER_JWT_AUDIENCE = "orbit-developer"
 JWT_ISSUER = "orbit"
 
 
