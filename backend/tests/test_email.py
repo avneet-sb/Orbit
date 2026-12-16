@@ -154,9 +154,17 @@ def test_draft_edit_and_confirmed_local_send_without_network(
     assert patch_res.status_code == 200
     assert patch_res.json()["subject"] == "Schema review follow-up (updated)"
 
-    # Recipient cannot read or see another user's unsent draft
+    # Drafts folder lists Maya's draft, and invalid folder returns 400
+    drafts_res = client.get("/api/email/messages", params={"folder": "drafts"})
+    assert drafts_res.status_code == 200
+    assert any(m["id"] == draft_id for m in drafts_res.json()["messages"])
+    assert client.get("/api/email/messages", params={"folder": "trash"}).status_code == 400
+
+    # Recipient cannot read, edit, or send another user's unsent draft (even with confirmed=False)
     _login(client, "liam.oconnor@acme.test")
     assert client.get(f"/api/email/messages/{draft_id}").status_code == 403
+    assert client.patch(f"/api/email/drafts/{draft_id}", json={"subject": "Hijack"}).status_code == 403
+    assert client.post(f"/api/email/drafts/{draft_id}/send", json={"confirmed": False}).status_code == 403
     liam_all = client.get("/api/email/messages", params={"folder": "all"}).json()["messages"]
     assert all(m["id"] != draft_id for m in liam_all)
 

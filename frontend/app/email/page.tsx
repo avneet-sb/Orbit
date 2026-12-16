@@ -24,14 +24,29 @@ const FOLDERS: Array<{ key: EmailFolder; label: string }> = [
 ];
 
 const CONTROL_STYLE = {
-  height: "40px",
-  padding: "0 12px",
+  height: "44px",
+  padding: "0 14px",
   borderRadius: "var(--rounded-md)",
   border: "1px solid var(--color-hairline-strong)",
   backgroundColor: "var(--color-surface-card)",
   color: "var(--color-ink)",
   fontSize: "14px",
 } as const;
+
+function buttonStyle(variant: "primary" | "secondary", disabled = false) {
+  return {
+    height: "40px",
+    padding: "0 18px",
+    borderRadius: "var(--rounded-md)",
+    border: variant === "primary" ? "none" : "1px solid var(--color-hairline-strong)",
+    backgroundColor:
+      variant === "primary" ? "var(--color-primary)" : "var(--color-surface-card)",
+    color: variant === "primary" ? "var(--color-on-primary)" : "var(--color-ink)",
+    fontSize: "14px",
+    fontWeight: 500,
+    cursor: disabled ? "not-allowed" : "pointer",
+  } as const;
+}
 
 const SECTION_LABEL_STYLE = {
   fontSize: "11px",
@@ -55,9 +70,18 @@ function formatTimestamp(iso: string | null): string {
   }
 }
 
-function StatusPill({ status, isRead }: { status: string; isRead: boolean }) {
+function StatusPill({
+  status,
+  isRead,
+  folder,
+}: {
+  status: string;
+  isRead: boolean;
+  folder: EmailFolder;
+}) {
   const isDraft = status === "DRAFT";
-  const label = isDraft ? "Draft" : !isRead ? "Unread" : "Sent";
+  const showUnread = folder === "inbox" && !isDraft && !isRead;
+  const label = isDraft ? "Draft" : showUnread ? "Unread" : "Sent";
   return (
     <span
       className="mono"
@@ -66,11 +90,11 @@ function StatusPill({ status, isRead }: { status: string; isRead: boolean }) {
         padding: "2px 8px",
         borderRadius: "var(--rounded-pill)",
         border: `1px solid ${
-          isDraft || !isRead ? "var(--color-hairline-strong)" : "var(--color-hairline)"
+          isDraft || showUnread ? "var(--color-hairline-strong)" : "var(--color-hairline)"
         }`,
         backgroundColor:
-          isDraft || !isRead ? "var(--color-surface-strong)" : "var(--color-canvas-soft)",
-        color: isDraft || !isRead ? "var(--color-ink)" : "var(--color-muted)",
+          isDraft || showUnread ? "var(--color-surface-strong)" : "var(--color-canvas-soft)",
+        color: isDraft || showUnread ? "var(--color-ink)" : "var(--color-muted)",
         whiteSpace: "nowrap",
       }}
     >
@@ -639,7 +663,7 @@ function EmailWorkspace({ user }: { user: UserIdentity }) {
                         >
                           {folder === "inbox" ? counterparty.full_name : `To: ${counterparty.full_name}`}
                         </span>
-                        <StatusPill status={msg.status} isRead={msg.is_read} />
+                        <StatusPill status={msg.status} isRead={msg.is_read} folder={folder} />
                       </div>
                       <div
                         style={{
@@ -726,17 +750,7 @@ function EmailWorkspace({ user }: { user: UserIdentity }) {
                     <button
                       type="button"
                       onClick={() => openEditDraft(selectedEmail)}
-                      style={{
-                        height: "36px",
-                        padding: "0 14px",
-                        borderRadius: "var(--rounded-md)",
-                        border: "1px solid var(--color-hairline-strong)",
-                        backgroundColor: "var(--color-surface-card)",
-                        color: "var(--color-ink)",
-                        fontSize: "13px",
-                        fontWeight: 500,
-                        cursor: "pointer",
-                      }}
+                      style={buttonStyle("secondary")}
                     >
                       Edit Draft
                     </button>
@@ -745,17 +759,7 @@ function EmailWorkspace({ user }: { user: UserIdentity }) {
                     <button
                       type="button"
                       onClick={() => setConfirmDraft(selectedEmail)}
-                      style={{
-                        height: "36px",
-                        padding: "0 14px",
-                        borderRadius: "var(--rounded-md)",
-                        border: "none",
-                        backgroundColor: "var(--color-primary)",
-                        color: "var(--color-on-primary)",
-                        fontSize: "13px",
-                        fontWeight: 500,
-                        cursor: "pointer",
-                      }}
+                      style={buttonStyle("primary")}
                     >
                       Send Email...
                     </button>
@@ -764,17 +768,7 @@ function EmailWorkspace({ user }: { user: UserIdentity }) {
                     <button
                       type="button"
                       onClick={() => openReplyCompose(selectedEmail)}
-                      style={{
-                        height: "36px",
-                        padding: "0 14px",
-                        borderRadius: "var(--rounded-md)",
-                        border: "1px solid var(--color-hairline-strong)",
-                        backgroundColor: "var(--color-surface-card)",
-                        color: "var(--color-ink)",
-                        fontSize: "13px",
-                        fontWeight: 500,
-                        cursor: "pointer",
-                      }}
+                      style={buttonStyle("secondary")}
                     >
                       Reply
                     </button>

@@ -3,7 +3,7 @@ import uuid
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, aliased, selectinload
 
-from app.auth.rbac import has_permission
+from app.auth.rbac import check_resource_access, has_permission
 from app.db.models import Email, User
 from app.db.session import utc_now
 from app.schemas.auth import UserIdentityResponse
@@ -67,6 +67,37 @@ def _to_email_summary(email: Email) -> EmailSummary:
     )
 
 
+def _record_email_audit(
+    db: Session,
+    *,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str | None,
+    event_type: str,
+    action: str,
+    outcome: str,
+    decision: str,
+    resource_id: str,
+    metadata: dict | None = None,
+) -> None:
+    record_audit_event(
+        db,
+        event_type=event_type,
+        actor_type="user",
+        actor_id=str(identity.id),
+        authenticated_user_id=identity.id,
+        effective_role=identity.roles[0] if identity.roles else None,
+        session_id=session_id,
+        action=action,
+        outcome=outcome,
+        authorization_decision=decision,
+        resource_type="email",
+        resource_id=resource_id,
+        correlation_id=correlation_id,
+        metadata=metadata or {},
+    )
+
+
 def _audit_email_denial(
     db: Session,
     *,
@@ -77,20 +108,16 @@ def _audit_email_denial(
     resource_id: str,
     reason: str,
 ) -> None:
-    record_audit_event(
+    _record_email_audit(
         db,
-        event_type="authz.denied",
-        actor_type="user",
-        actor_id=str(identity.id),
-        authenticated_user_id=identity.id,
-        effective_role=identity.roles[0] if identity.roles else None,
+        identity=identity,
         session_id=session_id,
+        correlation_id=correlation_id,
+        event_type="authz.denied",
         action=action,
         outcome="denied",
-        authorization_decision="deny",
-        resource_type="email",
+        decision="deny",
         resource_id=resource_id,
-        correlation_id=correlation_id,
         metadata={"reason": reason},
     )
     db.commit()
@@ -129,6 +156,40 @@ def _ownership_folder_filter(identity: UserIdentityResponse, folder: str):
     return or_(
         and_(Email.recipient_user_id == identity.id, Email.status == "SENT"),
         and_(Email.sender_user_id == identity.id, Email.status.in_(["SENT", "DRAFT"])),
+    )
+
+
+def _load_email_or_404(db: Session, email_id: uuid.UUID) -> Email:
+    email = db.scalar(
+        select(Email)
+        .options(selectinload(Email.sender), selectinload(Email.recipient))
+        .where(Email.id == email_id)
+    )
+    if email is None:
+        raise EmailNotFoundError("Email not found.")
+    return email
+
+
+def _to_email_detail(
+    db: Session,
+    *,
+    email: Email,
+    identity: UserIdentityResponse,
+) -> EmailDetail:
+    thread_rows = db.scalars(
+        select(Email)
+        .options(selectinload(Email.sender), selectinload(Email.recipient))
+        .where(
+            Email.thread_id == email.thread_id,
+            _ownership_folder_filter(identity, "all"),
+        )
+        .order_by(func.coalesce(Email.sent_at, Email.updated_at).asc(), Email.created_at.asc())
+    ).all()
+    summary = _to_email_summary(email)
+    return EmailDetail(
+        **summary.model_dump(),
+        body=email.body,
+        thread_messages=[_to_email_summary(row) for row in thread_rows],
     )
 
 
@@ -195,13 +256,7 @@ def get_email_detail(
     correlation_id: str | None = None,
 ) -> EmailDetail:
     """Read a single email and its authorized thread messages; deny and audit out-of-scope access."""
-    email = db.scalar(
-        select(Email)
-        .options(selectinload(Email.sender), selectinload(Email.recipient))
-        .where(Email.id == email_id)
-    )
-    if email is None:
-        raise EmailNotFoundError("Email not found.")
+    email = _load_email_or_404(db, email_id)
 
     allowed, reason = _can_read_email(identity, email)
     if not allowed:
@@ -219,41 +274,22 @@ def get_email_detail(
     if email.recipient_user_id == identity.id and email.status == "SENT" and not email.is_read:
         email.is_read = True
 
-    thread_rows = db.scalars(
-        select(Email)
-        .options(selectinload(Email.sender), selectinload(Email.recipient))
-        .where(
-            Email.thread_id == email.thread_id,
-            _ownership_folder_filter(identity, "all"),
-        )
-        .order_by(func.coalesce(Email.sent_at, Email.updated_at).asc(), Email.created_at.asc())
-    ).all()
-
-    record_audit_event(
+    _record_email_audit(
         db,
-        event_type="email.read",
-        actor_type="user",
-        actor_id=str(identity.id),
-        authenticated_user_id=identity.id,
-        effective_role=identity.roles[0] if identity.roles else None,
+        identity=identity,
         session_id=session_id,
+        correlation_id=correlation_id,
+        event_type="email.read",
         action="email.read",
         outcome="success",
-        authorization_decision="allow",
-        resource_type="email",
+        decision="allow",
         resource_id=str(email.id),
-        correlation_id=correlation_id,
         metadata={"status": email.status, "thread_id": str(email.thread_id)},
     )
     db.commit()
     db.refresh(email)
 
-    summary = _to_email_summary(email)
-    return EmailDetail(
-        **summary.model_dump(),
-        body=email.body,
-        thread_messages=[_to_email_summary(row) for row in thread_rows],
-    )
+    return _to_email_detail(db, email=email, identity=identity)
 
 
 def list_email_recipients(db: Session) -> EmailRecipientsResponse:
@@ -307,19 +343,19 @@ def _load_draft_for_owner(
     *,
     email_id: uuid.UUID,
     identity: UserIdentityResponse,
+    permission: str,
     action: str,
     session_id: uuid.UUID | None,
     correlation_id: str | None,
 ) -> Email:
-    email = db.scalar(
-        select(Email)
-        .options(selectinload(Email.sender), selectinload(Email.recipient))
-        .where(Email.id == email_id)
-    )
-    if email is None:
-        raise EmailNotFoundError("Email not found.")
+    email = _load_email_or_404(db, email_id)
 
-    if email.sender_user_id != identity.id:
+    decision = check_resource_access(
+        identity,
+        permission=permission,
+        resource_owner_id=email.sender_user_id,
+    )
+    if not decision.allowed:
         _audit_email_denial(
             db,
             identity=identity,
@@ -327,7 +363,7 @@ def _load_draft_for_owner(
             correlation_id=correlation_id,
             action=action,
             resource_id=str(email.id),
-            reason="draft_ownership_mismatch",
+            reason=decision.reason,
         )
         raise EmailForbiddenError("You do not have permission to modify this draft.")
 
@@ -351,6 +387,27 @@ def create_email_draft(
     if not subject or not body:
         raise EmailValidationError("Subject and body must not be empty.")
 
+    if payload.thread_id is not None:
+        participant_in_thread = db.scalar(
+            select(Email.id)
+            .where(
+                Email.thread_id == payload.thread_id,
+                _ownership_folder_filter(identity, "all"),
+            )
+            .limit(1)
+        )
+        if participant_in_thread is None:
+            _audit_email_denial(
+                db,
+                identity=identity,
+                session_id=session_id,
+                correlation_id=correlation_id,
+                action="email.draft",
+                resource_id=str(payload.thread_id),
+                reason="thread_ownership_mismatch",
+            )
+            raise EmailForbiddenError("You do not have permission to reply to this thread.")
+
     recipient = _resolve_internal_recipient(
         db,
         recipient_user_id=payload.recipient_user_id,
@@ -371,20 +428,16 @@ def create_email_draft(
     db.add(draft)
     db.flush()
 
-    record_audit_event(
+    _record_email_audit(
         db,
-        event_type="email.draft_created",
-        actor_type="user",
-        actor_id=str(identity.id),
-        authenticated_user_id=identity.id,
-        effective_role=identity.roles[0] if identity.roles else None,
+        identity=identity,
         session_id=session_id,
+        correlation_id=correlation_id,
+        event_type="email.draft_created",
         action="email.draft",
         outcome="success",
-        authorization_decision="allow",
-        resource_type="email",
+        decision="allow",
         resource_id=str(draft.id),
-        correlation_id=correlation_id,
         metadata={
             "recipient_email": recipient.email,
             "subject": draft.subject,
@@ -393,14 +446,8 @@ def create_email_draft(
     )
     db.commit()
 
-    loaded = db.scalar(
-        select(Email)
-        .options(selectinload(Email.sender), selectinload(Email.recipient))
-        .where(Email.id == draft.id)
-    )
-    assert loaded is not None
-    summary = _to_email_summary(loaded)
-    return EmailDetail(**summary.model_dump(), body=loaded.body, thread_messages=[summary])
+    loaded = _load_email_or_404(db, draft.id)
+    return _to_email_detail(db, email=loaded, identity=identity)
 
 
 def update_email_draft(
@@ -417,6 +464,7 @@ def update_email_draft(
         db,
         email_id=email_id,
         identity=identity,
+        permission="email:draft:own",
         action="email.draft_update",
         session_id=session_id,
         correlation_id=correlation_id,
@@ -442,32 +490,22 @@ def update_email_draft(
             raise EmailValidationError("Body must not be empty.")
         draft.body = cleaned_body
 
-    record_audit_event(
+    _record_email_audit(
         db,
-        event_type="email.draft_updated",
-        actor_type="user",
-        actor_id=str(identity.id),
-        authenticated_user_id=identity.id,
-        effective_role=identity.roles[0] if identity.roles else None,
+        identity=identity,
         session_id=session_id,
+        correlation_id=correlation_id,
+        event_type="email.draft_updated",
         action="email.draft_update",
         outcome="success",
-        authorization_decision="allow",
-        resource_type="email",
+        decision="allow",
         resource_id=str(draft.id),
-        correlation_id=correlation_id,
         metadata={"subject": draft.subject},
     )
     db.commit()
 
-    loaded = db.scalar(
-        select(Email)
-        .options(selectinload(Email.sender), selectinload(Email.recipient))
-        .where(Email.id == draft.id)
-    )
-    assert loaded is not None
-    summary = _to_email_summary(loaded)
-    return EmailDetail(**summary.model_dump(), body=loaded.body, thread_messages=[summary])
+    loaded = _load_email_or_404(db, draft.id)
+    return _to_email_detail(db, email=loaded, identity=identity)
 
 
 def send_email_draft(
@@ -480,36 +518,33 @@ def send_email_draft(
     correlation_id: str | None = None,
 ) -> EmailDetail:
     """Transition a DRAFT email to SENT in local DB state after explicit confirmation (zero external network)."""
-    if payload.confirmed is not True:
-        raise EmailValidationError("Explicit confirmation is required before sending an email.")
-
     draft = _load_draft_for_owner(
         db,
         email_id=email_id,
         identity=identity,
+        permission="email:send:own",
         action="email.send",
         session_id=session_id,
         correlation_id=correlation_id,
     )
 
+    if payload.confirmed is not True:
+        raise EmailValidationError("Explicit confirmation is required before sending an email.")
+
     draft.status = "SENT"
     draft.sent_at = utc_now()
     draft.is_read = False
 
-    record_audit_event(
+    _record_email_audit(
         db,
-        event_type="email.sent",
-        actor_type="user",
-        actor_id=str(identity.id),
-        authenticated_user_id=identity.id,
-        effective_role=identity.roles[0] if identity.roles else None,
+        identity=identity,
         session_id=session_id,
+        correlation_id=correlation_id,
+        event_type="email.sent",
         action="email.send",
         outcome="success",
-        authorization_decision="allow",
-        resource_type="email",
+        decision="allow",
         resource_id=str(draft.id),
-        correlation_id=correlation_id,
         metadata={
             "sender_email": identity.email,
             "recipient_email": draft.recipient.email,
@@ -521,5 +556,4 @@ def send_email_draft(
     db.commit()
     db.refresh(draft)
 
-    summary = _to_email_summary(draft)
-    return EmailDetail(**summary.model_dump(), body=draft.body, thread_messages=[summary])
+    return _to_email_detail(db, email=draft, identity=identity)
