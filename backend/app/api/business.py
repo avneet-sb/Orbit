@@ -58,7 +58,7 @@ def get_business_overview(
                 name="Task Management",
                 description="Track team deliverables, project milestones, and assignments.",
                 href="/tasks",
-                status="Module placeholder",
+                status="Active",
             ),
             ModuleSummary(
                 key="tickets",

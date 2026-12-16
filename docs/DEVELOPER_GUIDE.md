@@ -113,6 +113,13 @@ Environment variables (`ORBIT_BOOTSTRAP_ADMIN_*` and `ORBIT_BOOTSTRAP_DEV_*`) ar
   - `send_email_draft` requires `{"confirmed": true}`, transitions `DRAFT` -> `SENT` locally with zero external SMTP/network calls, and emits `email.sent`.
 - **Frontend (`frontend/app/email/page.tsx`):** Inbox, Sent, and Drafts tabs, search, thread reader, compose/draft editor, and an explicit Send Confirmation Modal.
 
+### Task Management & Projects Module (Phase 2 Ticket 05)
+- **Scoped Access & Assignment (`backend/app/api/tasks.py`, `backend/app/services/tasks.py`, `backend/app/schemas/tasks.py`):**
+  - Enforces `task:read:own`, `task:write:own`, `task:read:department`, and `task:assign:department` server-side.
+  - Employees (`task:read:own`, `task:write:own`) can view, create, and update only tasks they created or are assigned to within their own department's projects, and cannot reassign tasks to others.
+  - Managers (`task:read:department`, `task:assign:department`) can view and reassign tasks within their own department only; cross-department reads, creates, and assignments are denied (`403`) and audited via `authz.denied`.
+- **Frontend (`frontend/app/tasks/page.tsx`):** Project overview cards with scoped task counts, search/status/priority/scope filters, quick status updates, task creation form, and role-appropriate assignment controls.
+
 ## 3. Planned & Deferred Functionality
 
 - **Planned (Phase 2–3):** Tasks/IT Service Desk modules, Ollama provider, Orchestrator, specialist agents, tool registry, and approval workflows.

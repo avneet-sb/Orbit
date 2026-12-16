@@ -12,6 +12,7 @@ from app.api.directory import router as directory_router
 from app.api.email import router as email_router
 from app.api.health import router as health_router
 from app.api.knowledge import router as knowledge_router
+from app.api.tasks import router as tasks_router
 from app.core.config import get_settings
 from app.services.admin import AdminNotFoundError, AdminValidationError
 from app.services.directory import DirectoryNotFoundError
@@ -24,6 +25,11 @@ from app.services.knowledge import (
     KnowledgeForbiddenError,
     KnowledgeNotFoundError,
     KnowledgeValidationError,
+)
+from app.services.tasks import (
+    TaskForbiddenError,
+    TaskNotFoundError,
+    TaskValidationError,
 )
 
 settings = get_settings()
@@ -61,6 +67,7 @@ app.include_router(developer_router)
 app.include_router(directory_router)
 app.include_router(email_router)
 app.include_router(knowledge_router)
+app.include_router(tasks_router)
 
 
 @app.exception_handler(AdminNotFoundError)
@@ -105,6 +112,21 @@ def knowledge_forbidden_handler(_request: Request, exc: KnowledgeForbiddenError)
 
 @app.exception_handler(KnowledgeValidationError)
 def knowledge_validation_handler(_request: Request, exc: KnowledgeValidationError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"detail": str(exc)})
+
+
+@app.exception_handler(TaskNotFoundError)
+def task_not_found_handler(_request: Request, exc: TaskNotFoundError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+
+
+@app.exception_handler(TaskForbiddenError)
+def task_forbidden_handler(_request: Request, exc: TaskForbiddenError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"detail": str(exc)})
+
+
+@app.exception_handler(TaskValidationError)
+def task_validation_handler(_request: Request, exc: TaskValidationError) -> JSONResponse:
     return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"detail": str(exc)})
 
 

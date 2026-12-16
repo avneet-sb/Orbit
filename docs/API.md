@@ -176,3 +176,31 @@ Requires `email:draft:own`. Updates an existing `DRAFT` owned by the caller and 
 
 ### `POST /api/email/drafts/{email_id}/send`
 Requires `email:send:own` and explicit confirmation (`{"confirmed": true}`). Transitions local `Email` state from `DRAFT` to `SENT` with zero external SMTP or network calls and emits `email.sent`.
+
+## 7. Task Management & Projects (`/api/tasks`)
+
+All `/api/tasks/*` endpoints require an authenticated `ACTIVE` business user and enforce own-task (`task:read:own`, `task:write:own`) vs. department-scoped (`task:read:department`, `task:assign:department`) access server-side.
+
+### `GET /api/tasks/projects`
+Lists projects visible in the caller's department or task scope along with task status breakdown counts (`total`, `todo`, `in_progress`, `blocked`, `done`) computed over caller-visible tasks.
+
+### `GET /api/tasks/assignees`
+Lists active internal users the caller may assign tasks to: all active users in the caller's department when `task:assign:department` is granted, or the caller themselves otherwise.
+
+### `GET /api/tasks`
+Lists or filters tasks within the caller's own (`creator_user_id == actor` or `assignee_user_id == actor`) or department (`department_id == actor.department_id`) scope.
+- Query params:
+  - `q`: optional search text matched against title and description.
+  - `status`: `TODO`, `IN_PROGRESS`, `BLOCKED`, or `DONE`.
+  - `priority`: `LOW`, `MEDIUM`, `HIGH`, or `URGENT`.
+  - `project_id`: optional project UUID filter.
+  - `scope`: `own` or `department` (requesting `department` without `task:read:department` returns `403` and emits `authz.denied`).
+
+### `GET /api/tasks/{task_id}`
+Returns full task details including project, department, creator, and assignee when within caller scope. Emits `task.read` on success or `authz.denied` (`403`) on out-of-scope access.
+
+### `POST /api/tasks`
+Requires `task:write:own`. Creates a new task under an authorized project in the caller's own department (`department_id` derived from the project). Assigning to another user requires `task:assign:department` and a target user in the same department. Emits `task.create` on success or `authz.denied` (`403`) on cross-department or unauthorized assignment attempts.
+
+### `PATCH /api/tasks/{task_id}`
+Updates task details (`title`, `description`, `status`, `priority`, `due_date`) and/or `assignee_user_id` within caller scope. Reassigning a task requires `task:assign:department` and restricts target assignees to active users in the task's department. Emits `task.update` or `task.assign` on success, or `authz.denied` (`403`) on scope violation.

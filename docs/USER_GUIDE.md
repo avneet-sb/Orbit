@@ -85,3 +85,13 @@ All active Acme Technologies users can search and read authorized documentation 
 1. **Browse folders & search:** Switch between **Inbox**, **Sent**, and **Drafts**, and search across subjects, message bodies, senders, and recipients. You can only view emails where you are the sender or recipient (drafts are visible only to you).
 2. **Read threads & reply:** Select any message to view its full content and authorized thread history, or click **Reply** to draft a response in the same thread.
 3. **Compose, save draft, & send:** Click **Compose Email**, choose an internal Acme Technologies colleague, enter a subject and message, and click **Save Draft** or **Send Email...**. Sending opens a confirmation modal and updates Orbit's local simulated email state without sending external emails.
+
+---
+
+## 8. Task Management (`/tasks`)
+
+Track projects and deliverables in **Task Management** (`/tasks`):
+
+1. **Projects & filters:** View department projects with task status counts, click a project card to filter its tasks, and filter by keyword, status (`TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE`), or priority (`LOW`, `MEDIUM`, `HIGH`, `URGENT`).
+2. **Own vs. Department scope:** Employees see and manage tasks they created or are assigned to. Managers can toggle between **Department** and **My Tasks** to view all workstreams in their department.
+3. **Create, update, & assign:** Click **+ New Task** to create a deliverable, use the quick status selector or detail panel to update status, priority, and due date, and (for Managers) reassign tasks to colleagues within the same department.

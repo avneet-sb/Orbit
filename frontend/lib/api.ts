@@ -715,3 +715,156 @@ export function sendEmailDraft(emailId: string, confirmed: boolean): Promise<Ema
     body: JSON.stringify({ confirmed }),
   });
 }
+
+export type TaskStatus = "TODO" | "IN_PROGRESS" | "BLOCKED" | "DONE";
+export type TaskPriority = "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+export type TaskScope = "own" | "department";
+
+export interface TaskUserRef {
+  id: string;
+  full_name: string;
+  email: string;
+}
+
+export interface TaskProjectRef {
+  id: string;
+  code: string;
+  name: string;
+  status: string;
+}
+
+export interface ProjectTaskCounts {
+  total: number;
+  todo: number;
+  in_progress: number;
+  blocked: number;
+  done: number;
+}
+
+export interface ProjectSummary {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  status: string;
+  department: {
+    id: string;
+    code: string;
+    name: string;
+  };
+  owner: TaskUserRef;
+  task_counts: ProjectTaskCounts;
+}
+
+export interface ProjectListResponse {
+  projects: ProjectSummary[];
+  total: number;
+}
+
+export interface TaskSummary {
+  id: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  due_date: string | null;
+  project: TaskProjectRef;
+  department: {
+    id: string;
+    code: string;
+    name: string;
+  };
+  creator: TaskUserRef;
+  assignee: TaskUserRef | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskListResponse {
+  tasks: TaskSummary[];
+  total: number;
+  scope: TaskScope;
+  can_write_own: boolean;
+  can_read_department: boolean;
+  can_assign_department: boolean;
+}
+
+export interface TaskAssigneeOption {
+  id: string;
+  full_name: string;
+  email: string;
+  department_name: string | null;
+}
+
+export interface TaskAssigneesResponse {
+  assignees: TaskAssigneeOption[];
+}
+
+export function fetchTaskProjects(): Promise<ProjectListResponse> {
+  return requestJson<ProjectListResponse>("/api/tasks/projects", {
+    method: "GET",
+  });
+}
+
+export function fetchTaskAssignees(): Promise<TaskAssigneesResponse> {
+  return requestJson<TaskAssigneesResponse>("/api/tasks/assignees", {
+    method: "GET",
+  });
+}
+
+export function fetchTasks(params?: {
+  q?: string;
+  status?: TaskStatus | "";
+  priority?: TaskPriority | "";
+  project_id?: string;
+  scope?: TaskScope;
+}): Promise<TaskListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.q) qs.set("q", params.q);
+  if (params?.status) qs.set("status", params.status);
+  if (params?.priority) qs.set("priority", params.priority);
+  if (params?.project_id) qs.set("project_id", params.project_id);
+  if (params?.scope) qs.set("scope", params.scope);
+  const query = qs.toString();
+  return requestJson<TaskListResponse>(`/api/tasks${query ? `?${query}` : ""}`, {
+    method: "GET",
+  });
+}
+
+export function fetchTaskDetail(taskId: string): Promise<TaskSummary> {
+  return requestJson<TaskSummary>(`/api/tasks/${taskId}`, {
+    method: "GET",
+  });
+}
+
+export function createTask(payload: {
+  project_id: string;
+  title: string;
+  description: string;
+  status?: TaskStatus;
+  priority?: TaskPriority;
+  due_date?: string | null;
+  assignee_user_id?: string | null;
+}): Promise<TaskSummary> {
+  return requestJson<TaskSummary>("/api/tasks", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateTask(
+  taskId: string,
+  payload: {
+    title?: string;
+    description?: string;
+    status?: TaskStatus;
+    priority?: TaskPriority;
+    due_date?: string | null;
+    assignee_user_id?: string | null;
+  },
+): Promise<TaskSummary> {
+  return requestJson<TaskSummary>(`/api/tasks/${taskId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
