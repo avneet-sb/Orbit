@@ -390,6 +390,7 @@ def seed_acme_business_data(db: Session) -> None:
             users_by_email[emp.email] = user
         else:
             user.full_name = emp.full_name
+            user.password_hash = default_password_hash
             user.status = "ACTIVE"
             user.department_id = dept.id
             user.is_seeded = True

@@ -145,7 +145,6 @@ def seed_baseline_data(db: Session) -> None:
             existing_perms[perm.code] = p
 
     db.flush()
-    seed_acme_business_data(db)
 
     existing_mappings = {
         (rp.role_id, rp.permission_id)

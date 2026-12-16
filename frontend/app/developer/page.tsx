@@ -336,7 +336,7 @@ export default function DeveloperConsolePage() {
                   }}
                   style={{
                     backgroundColor: "var(--color-semantic-error)",
-                    color: "#ffffff",
+                    color: "var(--color-on-primary)",
                     border: "none",
                     borderRadius: "var(--rounded-md)",
                     padding: "8px 14px",
@@ -405,7 +405,7 @@ export default function DeveloperConsolePage() {
                       backgroundColor: resetConfirmChecked
                         ? "var(--color-semantic-error)"
                         : "var(--color-surface-strong)",
-                      color: resetConfirmChecked ? "#ffffff" : "var(--color-muted)",
+                      color: resetConfirmChecked ? "var(--color-on-primary)" : "var(--color-muted)",
                       border: "none",
                       borderRadius: "var(--rounded-md)",
                       padding: "8px 14px",

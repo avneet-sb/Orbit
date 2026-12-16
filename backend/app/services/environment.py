@@ -13,6 +13,8 @@ from app.db.models import (
     Task,
     Ticket,
     User,
+    UserPermissionOverride,
+    UserRole,
 )
 from app.db.seed import seed_baseline_data
 from app.services.audit import record_audit_event
@@ -41,7 +43,11 @@ def reset_environment(
     cleared_documents = db.execute(delete(Document)).rowcount or 0
     cleared_profiles = db.execute(delete(EmployeeProfile)).rowcount or 0
 
-    # Clear test-created non-seeded, non-bootstrap business users
+    # Clear test-created non-seeded, non-bootstrap business users, and reset seeded user roles/overrides
+    seeded_user_ids = select(User.id).where(User.is_seeded.is_(True))
+    db.execute(delete(UserPermissionOverride).where(UserPermissionOverride.user_id.in_(seeded_user_ids)))
+    db.execute(delete(UserRole).where(UserRole.user_id.in_(seeded_user_ids)))
+
     cleared_test_users = (
         db.execute(
             delete(User).where(

@@ -42,7 +42,7 @@ All Phase 2 business tables include `is_seeded` (`BOOLEAN`, default `false`) to 
 
 ### Seed & Deterministic Reset (`orbit seed` / `orbit reset`)
 - `orbit seed`: Idempotently seeds 6 departments, 5 roles, 22 permissions, 25 Acme Technologies employees (including `Employee`, `Manager`, `HR Admin`, and `IT Admin` tester personas), 35 documents, 65 emails, 5 projects, 15 tasks, 10 tickets, and 5 access requests.
-- `orbit reset` / `POST /api/developer/environment/reset`: Clears test-created business records and `USER` sessions, restores the canonical seeded dataset, preserves `developer_accounts`, `DEVELOPER` sessions, bootstrap `Super Admin`, and `audit_events`, and emits an `environment.reset` audit event.
+- `orbit reset` / `POST /api/developer/environment/reset`: Deletes all rows in the 7 business tables (`access_requests`, `tickets`, `tasks`, `projects`, `emails`, `documents`, `employee_profiles`), deletes `USER` sessions, deletes non-seeded non-bootstrap `users` (`is_seeded = false AND is_bootstrap_admin = false`), clears `user_permission_overrides` and `user_roles` on seeded users, then restores the canonical seeded dataset. Preserves `developer_accounts`, `DEVELOPER` sessions, bootstrap `Super Admin`, and `audit_events`, and emits an `environment.reset` audit event.
 
 ## Planned & Deferred Tables
 
