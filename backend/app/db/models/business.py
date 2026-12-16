@@ -47,6 +47,10 @@ class EmployeeProfile(Base):
     start_date: Mapped[date] = mapped_column(Date, nullable=False)
     hr_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     compensation_band: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    salary_band: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    performance_rating: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    home_address: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    emergency_contact: Mapped[str | None] = mapped_column(String(255), nullable=True)
     is_seeded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, server_default=func.now()

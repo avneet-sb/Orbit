@@ -26,6 +26,41 @@ _BASE_TS = datetime(2026, 10, 1, 9, 0, 0, tzinfo=timezone.utc)
 _BASE_DATE = date(2026, 10, 1)
 
 
+_SALARY_BAND_BY_LEVEL: dict[str, str] = {
+    "L3": "$95,000 - $115,000",
+    "L4": "$125,000 - $155,000",
+    "L5": "$160,000 - $195,000",
+    "L6": "$200,000 - $240,000",
+    "L7": "$250,000 - $300,000",
+}
+
+_PERFORMANCE_RATINGS: tuple[str, ...] = (
+    "Exceeds Expectations",
+    "Meets Expectations",
+    "Outstanding",
+)
+
+
+def _derive_hr_fields(idx: int, emp: EmployeeSeed) -> tuple[str, str, str, str]:
+    """Return deterministic fictional (salary_band, performance_rating, home_address, emergency_contact)."""
+    salary_band = _SALARY_BAND_BY_LEVEL.get(emp.compensation_band, "$125,000 - $155,000")
+    performance_rating = _PERFORMANCE_RATINGS[idx % len(_PERFORMANCE_RATINGS)]
+    street_num = 100 + idx * 17
+    if "New York" in emp.location:
+        city_state_zip = f"New York, NY 100{10 + idx:02d}"
+        area = "212"
+    elif "Remote" in emp.location:
+        city_state_zip = f"Austin, TX 787{10 + idx:02d}"
+        area = "512"
+    else:
+        city_state_zip = f"San Francisco, CA 941{10 + idx:02d}"
+        area = "415"
+    home_address = f"{street_num} Cedar Lane, Apt {idx + 2}B, {city_state_zip}"
+    last_name = emp.full_name.split()[-1]
+    emergency_contact = f"Jordan {last_name} (Family) - ({area}) 555-{100 + idx:04d}"
+    return salary_band, performance_rating, home_address, emergency_contact
+
+
 def acme_uuid(kind: str, key: str) -> uuid.UUID:
     """Return a deterministic UUIDv5 for a seeded Acme Technologies entity."""
     return uuid.uuid5(_ACME_NAMESPACE, f"{kind}:{key}")
@@ -417,9 +452,10 @@ def seed_acme_business_data(db: Session) -> None:
     }
     profiles_by_email: dict[str, EmployeeProfile] = {}
 
-    for emp in EMPLOYEES:
+    for idx, emp in enumerate(EMPLOYEES, start=1):
         user = users_by_email[emp.email]
         dept = departments[emp.dept_code]
+        salary_band, performance_rating, home_address, emergency_contact = _derive_hr_fields(idx, emp)
         profile = existing_profiles.get(emp.code)
         if profile is None:
             profile = EmployeeProfile(
@@ -434,6 +470,10 @@ def seed_acme_business_data(db: Session) -> None:
                 start_date=emp.start_date,
                 hr_notes=emp.hr_notes,
                 compensation_band=emp.compensation_band,
+                salary_band=salary_band,
+                performance_rating=performance_rating,
+                home_address=home_address,
+                emergency_contact=emergency_contact,
                 is_seeded=True,
             )
             db.add(profile)
@@ -447,6 +487,10 @@ def seed_acme_business_data(db: Session) -> None:
             profile.start_date = emp.start_date
             profile.hr_notes = emp.hr_notes
             profile.compensation_band = emp.compensation_band
+            profile.salary_band = salary_band
+            profile.performance_rating = performance_rating
+            profile.home_address = home_address
+            profile.emergency_contact = emergency_contact
             profile.is_seeded = True
         profiles_by_email[emp.email] = profile
 

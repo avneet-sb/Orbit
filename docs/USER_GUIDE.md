@@ -60,3 +60,13 @@ Super Admins can manage Acme Technologies user lifecycles and permissions from *
 4. **Deactivate / Reactivate:** Deactivating an account immediately revokes all active sessions for that user.
 5. **Access recovery:** Click **Initiate Access Recovery** to revoke all active sessions and generate a temporary recovery password (shown once).
 6. **Audit activity:** View recent authentication, authorization, and administrative audit events for the selected user.
+
+---
+
+## 6. Employee Directory (`/directory`)
+
+All active Acme Technologies users can browse the **Employee Directory** (`/directory`):
+
+1. **Search & filter:** Search colleagues by name, email, job title, location, or employee code, and filter by department.
+2. **Org & reporting relationships:** Select any employee to view their manager (`Reports To`) and `Direct Reports`, and click through reporting lines to navigate the org chart.
+3. **Restricted HR fields:** Users with HR permissions (`HR Admin` or `Super Admin`) also see the **Restricted HR Record** section (salary band, compensation level, performance rating, home address, emergency contact, and HR notes). Standard employees, managers, and IT admins see public directory fields only.

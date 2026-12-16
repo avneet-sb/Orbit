@@ -8,9 +8,11 @@ from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
 from app.api.business import router as business_router
 from app.api.developer import router as developer_router
+from app.api.directory import router as directory_router
 from app.api.health import router as health_router
 from app.core.config import get_settings
 from app.services.admin import AdminNotFoundError, AdminValidationError
+from app.services.directory import DirectoryNotFoundError
 
 settings = get_settings()
 
@@ -44,6 +46,7 @@ app.include_router(auth_router)
 app.include_router(business_router)
 app.include_router(admin_router)
 app.include_router(developer_router)
+app.include_router(directory_router)
 
 
 @app.exception_handler(AdminNotFoundError)
@@ -54,6 +57,11 @@ def admin_not_found_handler(_request: Request, exc: AdminNotFoundError) -> JSONR
 @app.exception_handler(AdminValidationError)
 def admin_validation_handler(_request: Request, exc: AdminValidationError) -> JSONResponse:
     return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"detail": str(exc)})
+
+
+@app.exception_handler(DirectoryNotFoundError)
+def directory_not_found_handler(_request: Request, exc: DirectoryNotFoundError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
 
 
 @app.get("/")

@@ -72,7 +72,7 @@ def get_business_overview(
                 name="Employee Directory",
                 description="Look up colleagues, teams, and department structures across Acme.",
                 href="/directory",
-                status="Module placeholder",
+                status="Active",
             ),
         ]
     if has_permission(ctx.identity, "admin.user:read:all"):

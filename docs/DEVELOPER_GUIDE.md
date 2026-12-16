@@ -91,6 +91,13 @@ Environment variables (`ORBIT_BOOTSTRAP_ADMIN_*` and `ORBIT_BOOTSTRAP_DEV_*`) ar
 - **Protected Operational Inspection (`backend/app/api/developer.py`, `backend/app/services/developer.py`):** Exposes `/api/developer/overview`, `/health`, `/audit-events`, and `/users` with recursive sensitive-key redaction and durable `developer.console_inspected` audit events. Contains zero automated validation or exploit-scoring fields.
 - **Separate Console UI:** `/developer/login` and `/developer` provide a standalone Developer Console layout using the design system tokens, with no links or discovery paths in `AppShell` or tester-facing routes.
 
+### Employee Directory Module (Phase 2 Ticket 02)
+- **Schema & Seed (`backend/app/db/models/business.py`, `backend/app/db/acme_seed.py`):** `EmployeeProfile` stores standard directory fields alongside HR-restricted columns (`salary_band`, `performance_rating`, `home_address`, `emergency_contact`, `compensation_band`, `hr_notes`), seeded deterministically for all 25 Acme Technologies employees.
+- **API & Server-Side Field Stripping (`backend/app/api/directory.py`, `backend/app/services/directory.py`, `backend/app/schemas/directory.py`):**
+  - `GET /api/directory/departments`, `GET /api/directory/employees`, and `GET /api/directory/employees/{employee_id}` require `directory:read:company` and strip `hr_record` server-side unless `has_permission(ctx.identity, "hr.record:read:all")` is true.
+  - `GET /api/directory/employees/{employee_id}/hr` (and `?include_hr=true`) enforce `hr.record:read:all`, emitting `authz.denied` audit events and returning `403` for non-HR roles.
+- **Frontend (`frontend/app/directory/page.tsx`):** Searchable employee roster with department filtering, clickable manager/direct-report navigation, and role-appropriate HR record display.
+
 ## 3. Planned & Deferred Functionality
 
 - **Planned (Phase 2–3):** Company seed data, Knowledge Base/Email/Tasks/IT Service Desk/Directory modules, Ollama provider, Orchestrator, specialist agents, tool registry, and approval workflows.

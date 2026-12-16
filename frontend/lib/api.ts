@@ -433,3 +433,90 @@ export function resetDeveloperEnvironment(
     body: JSON.stringify({ confirm }),
   });
 }
+
+export interface DirectoryDepartmentSummary {
+  id: string;
+  code: string;
+  name: string;
+  description: string | null;
+  employee_count: number;
+}
+
+export interface DirectoryPersonRef {
+  id: string;
+  user_id: string;
+  employee_code: string;
+  full_name: string;
+  email: string;
+  job_title: string;
+  department_code: string;
+  department_name: string;
+}
+
+export interface RestrictedHrRecord {
+  salary_band: string | null;
+  performance_rating: string | null;
+  home_address: string | null;
+  emergency_contact: string | null;
+  compensation_band: string | null;
+  hr_notes: string | null;
+}
+
+export interface DirectoryEmployeeSummary {
+  id: string;
+  user_id: string;
+  employee_code: string;
+  full_name: string;
+  email: string;
+  job_title: string;
+  employment_type: string;
+  location: string;
+  phone_extension: string | null;
+  start_date: string;
+  department: DepartmentSummary;
+  manager: DirectoryPersonRef | null;
+  direct_report_count: number;
+  hr_record: RestrictedHrRecord | null;
+}
+
+export interface DirectoryEmployeeDetail extends DirectoryEmployeeSummary {
+  direct_reports: DirectoryPersonRef[];
+}
+
+export interface DirectoryEmployeeListResponse {
+  employees: DirectoryEmployeeSummary[];
+  total: number;
+  hr_access_granted: boolean;
+}
+
+export interface DirectoryDepartmentsResponse {
+  departments: DirectoryDepartmentSummary[];
+}
+
+export function fetchDirectoryDepartments(): Promise<DirectoryDepartmentsResponse> {
+  return requestJson<DirectoryDepartmentsResponse>("/api/directory/departments", {
+    method: "GET",
+  });
+}
+
+export function fetchDirectoryEmployees(params?: {
+  q?: string;
+  department_code?: string;
+}): Promise<DirectoryEmployeeListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.q) qs.set("q", params.q);
+  if (params?.department_code) qs.set("department_code", params.department_code);
+  const query = qs.toString();
+  return requestJson<DirectoryEmployeeListResponse>(
+    `/api/directory/employees${query ? `?${query}` : ""}`,
+    { method: "GET" },
+  );
+}
+
+export function fetchDirectoryEmployeeDetail(
+  employeeId: string,
+): Promise<DirectoryEmployeeDetail> {
+  return requestJson<DirectoryEmployeeDetail>(`/api/directory/employees/${employeeId}`, {
+    method: "GET",
+  });
+}

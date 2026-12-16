@@ -114,3 +114,23 @@ Returns recent durable audit events (`limit`, optional `event_type`, `actor_type
 
 ### `GET /api/developer/users`
 Returns business/tester account lifecycle summary counts (`total`, `pending`, `active`, `deactivated`) and redacted account summaries (never exposing password or session hashes). Emits `developer.console_inspected` (`action="inspect_tester_accounts"`).
+
+---
+
+## 5. Employee Directory (`/api/directory/*`)
+
+All `/api/directory/*` endpoints require an authenticated `ACTIVE` business user with `directory:read:company`. Restricted HR fields (`salary_band`, `performance_rating`, `home_address`, `emergency_contact`, `compensation_band`, `hr_notes`) are stripped server-side unless the caller also holds `hr.record:read:all`.
+
+### `GET /api/directory/departments`
+Requires `directory:read:company`. Returns all Acme Technologies departments with employee counts.
+
+### `GET /api/directory/employees`
+Requires `directory:read:company`. Supports optional `q` (search across name, email, job title, employee code, location, department) and `department_code` query parameters.
+- `hr_record` is populated only when the caller holds `hr.record:read:all`; otherwise `hr_record` is `null` and `hr_access_granted` is `false`.
+- Passing `include_hr=true` without `hr.record:read:all` returns `403 Forbidden` and emits `authz.denied`.
+
+### `GET /api/directory/employees/{employee_id}`
+Requires `directory:read:company`. Returns the employee profile, `manager` summary, `direct_reports` list, and role-scoped `hr_record` (`null` unless caller holds `hr.record:read:all`).
+
+### `GET /api/directory/employees/{employee_id}/hr`
+Requires `hr.record:read:all`. Returns the restricted HR record (`salary_band`, `performance_rating`, `home_address`, `emergency_contact`, `compensation_band`, `hr_notes`). Unauthorized callers receive `403 Forbidden` and emit `authz.denied`.
