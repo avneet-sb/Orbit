@@ -15,3 +15,17 @@
 
 ### Next Task
 - Phase 1: Identity, accounts, pending registration, Super Admin bootstrap, RBAC, and Developer Console shell.
+
+## Phase 1 — Ticket 01: Identity, RBAC & Audit Schema, Local Bootstrap CLI & PostgreSQL Test Harness
+
+**Status:** Complete and verified
+
+### Implemented
+- SQLAlchemy ORM models (`backend/app/db/models/identity.py`, `backend/app/db/models/audit.py`) and initial Alembic migration (`6d2f01bb97cb_identity_rbac_and_audit_foundation.py`) with append-only `audit_events` PostgreSQL trigger.
+- Deterministic seed (`backend/app/db/seed.py`) for 5 Acme Technologies departments, 5 approved business roles (`Employee`, `Manager`, `HR Admin`, `IT Admin`, `Super Admin`), and 22 baseline permissions.
+- Password hashing (`backend/app/core/security.py`), durable audit service (`backend/app/services/audit.py`), bootstrap service (`backend/app/services/bootstrap.py`), and local-only CLI (`backend/app/cli.py`).
+- Real PostgreSQL test harness (`backend/tests/conftest.py` on `orbit_test`) with schema, seed, audit, and bootstrap CLI tests.
+- Initial documentation: `docs/RBAC_MATRIX.md`, `docs/DATABASE_SCHEMA.md`, `docs/DEVELOPER_GUIDE.md`.
+
+### Next Task
+- Phase 1 — Ticket 02: Business Auth, Pending Registration & Tester Shell.
