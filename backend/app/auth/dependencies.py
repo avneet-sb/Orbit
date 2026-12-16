@@ -119,6 +119,43 @@ def get_current_active_user(
     return ctx
 
 
+def enforce_permission(
+    request: Request,
+    ctx: AuthenticatedBusinessContext,
+    db: Session,
+    permission_code: str,
+) -> AuthenticatedBusinessContext:
+    """Enforce a permission on an active business user, auditing and raising 403 on denial."""
+    if has_permission(ctx.identity, permission_code):
+        return ctx
+
+    record_audit_event(
+        db,
+        event_type="authz.denied",
+        actor_type="user",
+        actor_id=str(ctx.user.id),
+        authenticated_user_id=ctx.user.id,
+        effective_role=ctx.identity.roles[0] if ctx.identity.roles else None,
+        session_id=ctx.session.id,
+        action=permission_code,
+        outcome="denied",
+        authorization_decision="deny",
+        resource_type="endpoint",
+        resource_id=request.url.path,
+        correlation_id=getattr(request.state, "correlation_id", None),
+        metadata={"required_permission": permission_code},
+    )
+    db.commit()
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail={
+            "message": f"Missing required permission: {permission_code}",
+            "code": "PERMISSION_DENIED",
+            "permission": permission_code,
+        },
+    )
+
+
 def require_permission(
     permission_code: str,
 ) -> Callable[..., AuthenticatedBusinessContext]:
@@ -129,33 +166,6 @@ def require_permission(
         ctx: AuthenticatedBusinessContext = Depends(get_current_active_user),
         db: Session = Depends(get_db),
     ) -> AuthenticatedBusinessContext:
-        if has_permission(ctx.identity, permission_code):
-            return ctx
-
-        record_audit_event(
-            db,
-            event_type="authz.denied",
-            actor_type="user",
-            actor_id=str(ctx.user.id),
-            authenticated_user_id=ctx.user.id,
-            effective_role=ctx.identity.roles[0] if ctx.identity.roles else None,
-            session_id=ctx.session.id,
-            action=permission_code,
-            outcome="denied",
-            authorization_decision="deny",
-            resource_type="endpoint",
-            resource_id=request.url.path,
-            correlation_id=getattr(request.state, "correlation_id", None),
-            metadata={"required_permission": permission_code},
-        )
-        db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={
-                "message": f"Missing required permission: {permission_code}",
-                "code": "PERMISSION_DENIED",
-                "permission": permission_code,
-            },
-        )
+        return enforce_permission(request, ctx, db, permission_code)
 
     return _dependency

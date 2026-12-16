@@ -25,14 +25,27 @@ import {
 const STATUS_FILTERS = ["ALL", "PENDING", "ACTIVE", "DEACTIVATED"] as const;
 
 function StatusBadge({ status }: { status: string }) {
-  const styles: Record<string, { bg: string; fg: string }> = {
-    ACTIVE: { bg: "#e8f5ef", fg: "var(--color-semantic-success)" },
-    PENDING: { bg: "#fdf3e7", fg: "#a86416" },
-    DEACTIVATED: { bg: "#fbeaf0", fg: "var(--color-semantic-error)" },
+  const styles: Record<string, { bg: string; fg: string; border: string }> = {
+    ACTIVE: {
+      bg: "var(--color-canvas-soft)",
+      fg: "var(--color-semantic-success)",
+      border: "var(--color-semantic-success)",
+    },
+    PENDING: {
+      bg: "var(--color-surface-strong)",
+      fg: "var(--color-ink)",
+      border: "var(--color-hairline-strong)",
+    },
+    DEACTIVATED: {
+      bg: "var(--color-canvas-soft)",
+      fg: "var(--color-semantic-error)",
+      border: "var(--color-semantic-error)",
+    },
   };
   const s = styles[status] ?? {
     bg: "var(--color-surface-strong)",
     fg: "var(--color-ink)",
+    border: "var(--color-hairline)",
   };
   return (
     <span
@@ -45,6 +58,7 @@ function StatusBadge({ status }: { status: string }) {
         borderRadius: "var(--rounded-pill)",
         backgroundColor: s.bg,
         color: s.fg,
+        border: `1px solid ${s.border}`,
       }}
     >
       {status}
@@ -62,6 +76,7 @@ function AdminUsersWorkspace({ currentUser }: { currentUser: UserIdentity }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [roleFilter, setRoleFilter] = useState<string>("");
+  const [deptFilter, setDeptFilter] = useState<string>("");
   const [search, setSearch] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(true);
   const [busy, setBusy] = useState<boolean>(false);
@@ -94,6 +109,7 @@ function AdminUsersWorkspace({ currentUser }: { currentUser: UserIdentity }) {
         fetchAdminUsers({
           status: statusFilter === "ALL" ? undefined : statusFilter,
           role: roleFilter || undefined,
+          department_code: deptFilter || undefined,
           search: search.trim() || undefined,
         }),
       ]);
@@ -111,7 +127,7 @@ function AdminUsersWorkspace({ currentUser }: { currentUser: UserIdentity }) {
     } finally {
       setLoading(false);
     }
-  }, [canRead, statusFilter, roleFilter, search, overridePerm]);
+  }, [canRead, statusFilter, roleFilter, deptFilter, search, overridePerm]);
 
   useEffect(() => {
     loadData();
@@ -206,9 +222,9 @@ function AdminUsersWorkspace({ currentUser }: { currentUser: UserIdentity }) {
             </div>
             <h1
               style={{
-                fontSize: "32px",
+                fontSize: "36px",
                 fontWeight: 400,
-                letterSpacing: "-0.6px",
+                letterSpacing: "-0.72px",
                 margin: "6px 0 0",
               }}
             >
@@ -247,7 +263,7 @@ function AdminUsersWorkspace({ currentUser }: { currentUser: UserIdentity }) {
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "minmax(0, 1fr) 220px",
+            gridTemplateColumns: "minmax(0, 1fr) 180px 180px",
             gap: "12px",
             marginTop: "16px",
           }}
@@ -258,11 +274,11 @@ function AdminUsersWorkspace({ currentUser }: { currentUser: UserIdentity }) {
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by name or email..."
             style={{
-              height: "40px",
-              padding: "0 14px",
+              height: "44px",
+              padding: "12px 16px",
               borderRadius: "var(--rounded-md)",
               border: "1px solid var(--color-hairline-strong)",
-              backgroundColor: "var(--color-canvas-soft)",
+              backgroundColor: "var(--color-surface-card)",
               fontSize: "14px",
             }}
           />
@@ -270,11 +286,11 @@ function AdminUsersWorkspace({ currentUser }: { currentUser: UserIdentity }) {
             value={roleFilter}
             onChange={(e) => setRoleFilter(e.target.value)}
             style={{
-              height: "40px",
+              height: "44px",
               padding: "0 12px",
               borderRadius: "var(--rounded-md)",
               border: "1px solid var(--color-hairline-strong)",
-              backgroundColor: "var(--color-canvas-soft)",
+              backgroundColor: "var(--color-surface-card)",
               fontSize: "14px",
             }}
           >
@@ -282,6 +298,25 @@ function AdminUsersWorkspace({ currentUser }: { currentUser: UserIdentity }) {
             {catalog?.roles.map((r) => (
               <option key={r.id} value={r.name}>
                 {r.name}
+              </option>
+            ))}
+          </select>
+          <select
+            value={deptFilter}
+            onChange={(e) => setDeptFilter(e.target.value)}
+            style={{
+              height: "44px",
+              padding: "0 12px",
+              borderRadius: "var(--rounded-md)",
+              border: "1px solid var(--color-hairline-strong)",
+              backgroundColor: "var(--color-surface-card)",
+              fontSize: "14px",
+            }}
+          >
+            <option value="">All departments</option>
+            {catalog?.departments.map((d) => (
+              <option key={d.id} value={d.code}>
+                {d.code} — {d.name}
               </option>
             ))}
           </select>
@@ -422,7 +457,7 @@ function AdminUsersWorkspace({ currentUser }: { currentUser: UserIdentity }) {
                 }}
               >
                 <div>
-                  <h2 style={{ fontSize: "22px", fontWeight: 400, margin: 0 }}>
+                  <h2 style={{ fontSize: "22px", fontWeight: 400, letterSpacing: "-0.11px", margin: 0 }}>
                     {selectedUser.full_name}
                   </h2>
                   <div
@@ -561,7 +596,7 @@ function AdminUsersWorkspace({ currentUser }: { currentUser: UserIdentity }) {
                     fontSize: "13px",
                   }}
                 >
-                  <div>One-time temporary password (shown once):</div>
+                  <div>Temporary recovery password (shown once):</div>
                   <code className="mono" style={{ fontSize: "14px", fontWeight: 600 }}>
                     {recoveryInfo.temporary_password}
                   </code>

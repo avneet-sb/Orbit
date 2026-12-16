@@ -1,13 +1,15 @@
 import uuid
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
 from app.api.business import router as business_router
 from app.api.health import router as health_router
 from app.core.config import get_settings
+from app.services.admin import AdminNotFoundError, AdminValidationError
 
 settings = get_settings()
 
@@ -40,6 +42,16 @@ app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(business_router)
 app.include_router(admin_router)
+
+
+@app.exception_handler(AdminNotFoundError)
+def admin_not_found_handler(_request: Request, exc: AdminNotFoundError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+
+
+@app.exception_handler(AdminValidationError)
+def admin_validation_handler(_request: Request, exc: AdminValidationError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"detail": str(exc)})
 
 
 @app.get("/")

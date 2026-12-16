@@ -226,6 +226,10 @@ def test_deactivate_reactivate_access_recovery_and_audit_inspection(
     assert deact_res.json()["status"] == "DEACTIVATED"
     assert deact_res.json()["active_session_count"] == 0
 
+    # Activating a DEACTIVATED account via /activate must be rejected (must use /reactivate)
+    bad_act = client.post(f"/api/admin/users/{emp.id}/activate", json={"roles": ["Employee"]})
+    assert bad_act.status_code == 400
+
     # Reactivate employee
     react_res = client.post(f"/api/admin/users/{emp.id}/reactivate")
     assert react_res.status_code == 200

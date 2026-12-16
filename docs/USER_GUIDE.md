@@ -58,5 +58,5 @@ Super Admins can manage Acme Technologies user lifecycles and permissions from *
 2. **Assign roles & departments:** Update a user's business role(s) or department at any time; changes take effect immediately.
 3. **Permission overrides:** Apply explicit `ALLOW` or `DENY` overrides for individual permissions with an optional audit reason.
 4. **Deactivate / Reactivate:** Deactivating an account immediately revokes all active sessions for that user.
-5. **Access recovery:** Click **Initiate Access Recovery** to revoke all active sessions and generate a one-time temporary password (shown once).
+5. **Access recovery:** Click **Initiate Access Recovery** to revoke all active sessions and generate a temporary recovery password (shown once).
 6. **Audit activity:** View recent authentication, authorization, and administrative audit events for the selected user.

@@ -1,12 +1,12 @@
 import secrets
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.auth.dependencies import AuthenticatedBusinessContext
-from app.auth.service import build_user_identity
+from app.auth.service import _load_user_with_rbac, build_user_identity
 from app.core.security import hash_password
 from app.db.models import (
     AuditEvent,
@@ -44,20 +44,16 @@ class AdminValidationError(Exception):
 
 
 def _load_admin_user(db: Session, user_id: uuid.UUID) -> User:
-    user = db.scalar(
-        select(User)
-        .options(
-            selectinload(User.department),
-            selectinload(User.user_roles)
-            .selectinload(UserRole.role)
-            .selectinload(Role.role_permissions)
-            .selectinload(RolePermission.permission),
-        )
-        .where(User.id == user_id)
-    )
+    user = _load_user_with_rbac(db, user_id)
     if user is None:
         raise AdminNotFoundError("User not found.")
     return user
+
+
+def _commit_and_return_detail(db: Session, user_id: uuid.UUID) -> AdminUserDetailResponse:
+    db.commit()
+    db.expire_all()
+    return _build_admin_user_detail(db, _load_admin_user(db, user_id))
 
 
 def _build_admin_user_detail(db: Session, user: User) -> AdminUserDetailResponse:
@@ -282,8 +278,8 @@ def activate_user(
 ) -> AdminUserDetailResponse:
     """Approve and activate a PENDING user account, assigning initial role(s) and department."""
     target = _load_admin_user(db, target_user_id)
-    if target.status == "ACTIVE":
-        raise AdminValidationError("User account is already active.")
+    if target.status != "PENDING":
+        raise AdminValidationError("Only pending accounts can be approved and activated.")
 
     if department_code is not None:
         dept = _resolve_department(db, department_code)
@@ -308,9 +304,7 @@ def activate_user(
         correlation_id=correlation_id,
         metadata={"roles": assigned_roles, "department_code": department_code},
     )
-    db.commit()
-    db.expire_all()
-    return _build_admin_user_detail(db, _load_admin_user(db, target.id))
+    return _commit_and_return_detail(db, target.id)
 
 
 def deactivate_user(
@@ -340,9 +334,7 @@ def deactivate_user(
         correlation_id=correlation_id,
         metadata={"revoked_sessions": revoked_count},
     )
-    db.commit()
-    db.expire_all()
-    return _build_admin_user_detail(db, _load_admin_user(db, target.id))
+    return _commit_and_return_detail(db, target.id)
 
 
 def reactivate_user(
@@ -369,9 +361,7 @@ def reactivate_user(
         target_user_id=target.id,
         correlation_id=correlation_id,
     )
-    db.commit()
-    db.expire_all()
-    return _build_admin_user_detail(db, _load_admin_user(db, target.id))
+    return _commit_and_return_detail(db, target.id)
 
 
 def assign_user_roles(
@@ -400,9 +390,7 @@ def assign_user_roles(
         correlation_id=correlation_id,
         metadata={"previous_roles": previous_roles, "new_roles": assigned_roles},
     )
-    db.commit()
-    db.expire_all()
-    return _build_admin_user_detail(db, _load_admin_user(db, target.id))
+    return _commit_and_return_detail(db, target.id)
 
 
 def assign_user_department(
@@ -427,9 +415,7 @@ def assign_user_department(
         correlation_id=correlation_id,
         metadata={"department_code": dept.code if dept is not None else None},
     )
-    db.commit()
-    db.expire_all()
-    return _build_admin_user_detail(db, _load_admin_user(db, target.id))
+    return _commit_and_return_detail(db, target.id)
 
 
 def set_permission_override(
@@ -438,7 +424,7 @@ def set_permission_override(
     actor_ctx: AuthenticatedBusinessContext,
     target_user_id: uuid.UUID,
     permission_code: str,
-    effect: str,
+    effect: Literal["ALLOW", "DENY"],
     reason: str | None,
     correlation_id: str | None = None,
 ) -> AdminUserDetailResponse:
@@ -478,9 +464,7 @@ def set_permission_override(
         correlation_id=correlation_id,
         metadata={"permission_code": perm.code, "effect": effect, "reason": reason},
     )
-    db.commit()
-    db.expire_all()
-    return _build_admin_user_detail(db, _load_admin_user(db, target.id))
+    return _commit_and_return_detail(db, target.id)
 
 
 def remove_permission_override(
@@ -516,9 +500,7 @@ def remove_permission_override(
         correlation_id=correlation_id,
         metadata={"permission_code": perm.code},
     )
-    db.commit()
-    db.expire_all()
-    return _build_admin_user_detail(db, _load_admin_user(db, target.id))
+    return _commit_and_return_detail(db, target.id)
 
 
 def initiate_access_recovery(

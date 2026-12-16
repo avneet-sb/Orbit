@@ -1,10 +1,13 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
-from app.auth.dependencies import AuthenticatedBusinessContext, require_permission
-from app.auth.rbac import has_permission
+from app.auth.dependencies import (
+    AuthenticatedBusinessContext,
+    enforce_permission,
+    require_permission,
+)
 from app.db.session import get_db
 from app.schemas.admin import (
     AccessRecoveryRequest,
@@ -19,8 +22,6 @@ from app.schemas.admin import (
     UserAuditResponse,
 )
 from app.services.admin import (
-    AdminNotFoundError,
-    AdminValidationError,
     activate_user,
     assign_user_department,
     assign_user_roles,
@@ -36,14 +37,6 @@ from app.services.admin import (
 )
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
-
-
-def _handle_admin_error(exc: Exception) -> HTTPException:
-    if isinstance(exc, AdminNotFoundError):
-        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
-    if isinstance(exc, AdminValidationError):
-        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-    raise exc
 
 
 @router.get("/catalog", response_model=AdminCatalogResponse)
@@ -65,16 +58,13 @@ def list_admin_users(
     db: Session = Depends(get_db),
 ) -> AdminUserListResponse:
     """List and filter business user accounts."""
-    try:
-        return list_users(
-            db,
-            status_filter=status_filter,
-            role_name=role,
-            department_code=department_code,
-            search=search,
-        )
-    except (AdminNotFoundError, AdminValidationError) as exc:
-        raise _handle_admin_error(exc) from exc
+    return list_users(
+        db,
+        status_filter=status_filter,
+        role_name=role,
+        department_code=department_code,
+        search=search,
+    )
 
 
 @router.get("/users/{user_id}", response_model=AdminUserDetailResponse)
@@ -84,10 +74,7 @@ def get_admin_user_detail(
     db: Session = Depends(get_db),
 ) -> AdminUserDetailResponse:
     """Inspect a single business user account."""
-    try:
-        return get_user_detail(db, user_id)
-    except (AdminNotFoundError, AdminValidationError) as exc:
-        raise _handle_admin_error(exc) from exc
+    return get_user_detail(db, user_id)
 
 
 @router.post("/users/{user_id}/activate", response_model=AdminUserDetailResponse)
@@ -99,26 +86,16 @@ def post_activate_user(
     db: Session = Depends(get_db),
 ) -> AdminUserDetailResponse:
     """Approve and activate a PENDING user account."""
-    if payload.roles and not has_permission(ctx.identity, "admin.role:assign:all"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={
-                "message": "Missing required permission: admin.role:assign:all",
-                "code": "PERMISSION_DENIED",
-                "permission": "admin.role:assign:all",
-            },
-        )
-    try:
-        return activate_user(
-            db,
-            actor_ctx=ctx,
-            target_user_id=user_id,
-            roles=payload.roles,
-            department_code=payload.department_code,
-            correlation_id=getattr(request.state, "correlation_id", None),
-        )
-    except (AdminNotFoundError, AdminValidationError) as exc:
-        raise _handle_admin_error(exc) from exc
+    if payload.roles:
+        enforce_permission(request, ctx, db, "admin.role:assign:all")
+    return activate_user(
+        db,
+        actor_ctx=ctx,
+        target_user_id=user_id,
+        roles=payload.roles,
+        department_code=payload.department_code,
+        correlation_id=getattr(request.state, "correlation_id", None),
+    )
 
 
 @router.post("/users/{user_id}/deactivate", response_model=AdminUserDetailResponse)
@@ -129,15 +106,12 @@ def post_deactivate_user(
     db: Session = Depends(get_db),
 ) -> AdminUserDetailResponse:
     """Deactivate an ACTIVE user and revoke all active sessions."""
-    try:
-        return deactivate_user(
-            db,
-            actor_ctx=ctx,
-            target_user_id=user_id,
-            correlation_id=getattr(request.state, "correlation_id", None),
-        )
-    except (AdminNotFoundError, AdminValidationError) as exc:
-        raise _handle_admin_error(exc) from exc
+    return deactivate_user(
+        db,
+        actor_ctx=ctx,
+        target_user_id=user_id,
+        correlation_id=getattr(request.state, "correlation_id", None),
+    )
 
 
 @router.post("/users/{user_id}/reactivate", response_model=AdminUserDetailResponse)
@@ -148,15 +122,12 @@ def post_reactivate_user(
     db: Session = Depends(get_db),
 ) -> AdminUserDetailResponse:
     """Reactivate a DEACTIVATED user account."""
-    try:
-        return reactivate_user(
-            db,
-            actor_ctx=ctx,
-            target_user_id=user_id,
-            correlation_id=getattr(request.state, "correlation_id", None),
-        )
-    except (AdminNotFoundError, AdminValidationError) as exc:
-        raise _handle_admin_error(exc) from exc
+    return reactivate_user(
+        db,
+        actor_ctx=ctx,
+        target_user_id=user_id,
+        correlation_id=getattr(request.state, "correlation_id", None),
+    )
 
 
 @router.put("/users/{user_id}/roles", response_model=AdminUserDetailResponse)
@@ -168,16 +139,13 @@ def put_user_roles(
     db: Session = Depends(get_db),
 ) -> AdminUserDetailResponse:
     """Assign business roles to a user."""
-    try:
-        return assign_user_roles(
-            db,
-            actor_ctx=ctx,
-            target_user_id=user_id,
-            role_names=payload.roles,
-            correlation_id=getattr(request.state, "correlation_id", None),
-        )
-    except (AdminNotFoundError, AdminValidationError) as exc:
-        raise _handle_admin_error(exc) from exc
+    return assign_user_roles(
+        db,
+        actor_ctx=ctx,
+        target_user_id=user_id,
+        role_names=payload.roles,
+        correlation_id=getattr(request.state, "correlation_id", None),
+    )
 
 
 @router.patch("/users/{user_id}/department", response_model=AdminUserDetailResponse)
@@ -189,16 +157,13 @@ def patch_user_department(
     db: Session = Depends(get_db),
 ) -> AdminUserDetailResponse:
     """Assign or clear a user's department."""
-    try:
-        return assign_user_department(
-            db,
-            actor_ctx=ctx,
-            target_user_id=user_id,
-            department_code=payload.department_code,
-            correlation_id=getattr(request.state, "correlation_id", None),
-        )
-    except (AdminNotFoundError, AdminValidationError) as exc:
-        raise _handle_admin_error(exc) from exc
+    return assign_user_department(
+        db,
+        actor_ctx=ctx,
+        target_user_id=user_id,
+        department_code=payload.department_code,
+        correlation_id=getattr(request.state, "correlation_id", None),
+    )
 
 
 @router.put("/users/{user_id}/permission-overrides", response_model=AdminUserDetailResponse)
@@ -210,18 +175,15 @@ def put_permission_override(
     db: Session = Depends(get_db),
 ) -> AdminUserDetailResponse:
     """Set or update a fine-grained ALLOW/DENY permission override for a user."""
-    try:
-        return set_permission_override(
-            db,
-            actor_ctx=ctx,
-            target_user_id=user_id,
-            permission_code=payload.permission_code,
-            effect=payload.effect,
-            reason=payload.reason,
-            correlation_id=getattr(request.state, "correlation_id", None),
-        )
-    except (AdminNotFoundError, AdminValidationError) as exc:
-        raise _handle_admin_error(exc) from exc
+    return set_permission_override(
+        db,
+        actor_ctx=ctx,
+        target_user_id=user_id,
+        permission_code=payload.permission_code,
+        effect=payload.effect,
+        reason=payload.reason,
+        correlation_id=getattr(request.state, "correlation_id", None),
+    )
 
 
 @router.delete(
@@ -236,16 +198,13 @@ def delete_permission_override(
     db: Session = Depends(get_db),
 ) -> AdminUserDetailResponse:
     """Remove an explicit permission override from a user."""
-    try:
-        return remove_permission_override(
-            db,
-            actor_ctx=ctx,
-            target_user_id=user_id,
-            permission_code=permission_code,
-            correlation_id=getattr(request.state, "correlation_id", None),
-        )
-    except (AdminNotFoundError, AdminValidationError) as exc:
-        raise _handle_admin_error(exc) from exc
+    return remove_permission_override(
+        db,
+        actor_ctx=ctx,
+        target_user_id=user_id,
+        permission_code=permission_code,
+        correlation_id=getattr(request.state, "correlation_id", None),
+    )
 
 
 @router.post("/users/{user_id}/access-recovery", response_model=AccessRecoveryResponse)
@@ -257,16 +216,13 @@ def post_access_recovery(
     db: Session = Depends(get_db),
 ) -> AccessRecoveryResponse:
     """Initiate access reset/recovery: revoke active sessions and issue a temporary password."""
-    try:
-        return initiate_access_recovery(
-            db,
-            actor_ctx=ctx,
-            target_user_id=user_id,
-            temporary_password=payload.temporary_password,
-            correlation_id=getattr(request.state, "correlation_id", None),
-        )
-    except (AdminNotFoundError, AdminValidationError) as exc:
-        raise _handle_admin_error(exc) from exc
+    return initiate_access_recovery(
+        db,
+        actor_ctx=ctx,
+        target_user_id=user_id,
+        temporary_password=payload.temporary_password,
+        correlation_id=getattr(request.state, "correlation_id", None),
+    )
 
 
 @router.get("/users/{user_id}/audit", response_model=UserAuditResponse)
@@ -277,7 +233,4 @@ def get_user_audit_activity(
     db: Session = Depends(get_db),
 ) -> UserAuditResponse:
     """Inspect recent audit activity for a user."""
-    try:
-        return list_user_audit_events(db, target_user_id=user_id, limit=limit)
-    except (AdminNotFoundError, AdminValidationError) as exc:
-        raise _handle_admin_error(exc) from exc
+    return list_user_audit_events(db, target_user_id=user_id, limit=limit)
