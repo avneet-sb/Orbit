@@ -140,6 +140,20 @@ def _can_read_task(identity: UserIdentityResponse, task: Task) -> bool:
     return False
 
 
+def _own_task_clause(identity: UserIdentityResponse):
+    return or_(
+        Task.creator_user_id == identity.id,
+        Task.assignee_user_id == identity.id,
+    )
+
+
+def _require_non_empty_text(value: str, field_name: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise TaskValidationError(f"Task {field_name} must not be empty.")
+    return cleaned
+
+
 def _task_visibility_clause(identity: UserIdentityResponse):
     can_read_own = has_permission(identity, "task:read:own")
     can_read_dept = (
@@ -147,12 +161,7 @@ def _task_visibility_clause(identity: UserIdentityResponse):
     )
     clauses = []
     if can_read_own:
-        clauses.append(
-            or_(
-                Task.creator_user_id == identity.id,
-                Task.assignee_user_id == identity.id,
-            )
-        )
+        clauses.append(_own_task_clause(identity))
     if can_read_dept and identity.department is not None:
         clauses.append(Task.department_id == identity.department.id)
     if not clauses:
@@ -467,23 +476,21 @@ def list_tasks(
     )
 
     if effective_scope == "own":
-        stmt = stmt.where(
-            or_(
-                Task.creator_user_id == identity.id,
-                Task.assignee_user_id == identity.id,
+        if not has_permission(identity, "task:read:own"):
+            _audit_task_denial(
+                db,
+                identity=identity,
+                session_id=session_id,
+                correlation_id=correlation_id,
+                action="tasks.list",
+                resource_id="scope:own",
+                reason="missing_task_read_own_permission",
             )
-        )
+            raise TaskForbiddenError("Missing required permission: task:read:own")
+        stmt = stmt.where(_own_task_clause(identity))
     else:
         visibility_clause = _task_visibility_clause(identity)
-        if visibility_clause is None:
-            return TaskListResponse(
-                tasks=[],
-                total=0,
-                scope=effective_scope,
-                can_write_own=can_write_own,
-                can_read_department=can_read_dept,
-                can_assign_department=can_assign_dept,
-            )
+        assert visibility_clause is not None
         stmt = stmt.where(visibility_clause)
 
     normalized_status, normalized_priority = _validate_status_and_priority(
@@ -589,10 +596,8 @@ def create_task(
             "Cannot create tasks in projects outside your own department."
         )
 
-    title = payload.title.strip()
-    description = payload.description.strip()
-    if not title or not description:
-        raise TaskValidationError("Task title and description must not be empty.")
+    title = _require_non_empty_text(payload.title, "title")
+    description = _require_non_empty_text(payload.description, "description")
 
     normalized_status, normalized_priority = _validate_status_and_priority(
         payload.status, payload.priority
@@ -693,8 +698,49 @@ def update_task(
         "assignee_user_id" in fields_set
         and payload.assignee_user_id != task.assignee_user_id
     )
-    detail_fields = {"title", "description", "status", "priority", "due_date"}
-    details_changed = bool(fields_set & detail_fields)
+
+    normalized_status, normalized_priority = _validate_status_and_priority(
+        payload.status if "status" in fields_set else None,
+        payload.priority if "priority" in fields_set else None,
+    )
+
+    new_title = (
+        _require_non_empty_text(payload.title, "title")
+        if "title" in fields_set and payload.title is not None
+        else task.title
+    )
+    new_desc = (
+        _require_non_empty_text(payload.description, "description")
+        if "description" in fields_set and payload.description is not None
+        else task.description
+    )
+    new_status = normalized_status if normalized_status is not None else task.status
+    new_priority = normalized_priority if normalized_priority is not None else task.priority
+    new_due_date = payload.due_date if "due_date" in fields_set else task.due_date
+
+    details_changed = (
+        new_title != task.title
+        or new_desc != task.description
+        or new_status != task.status
+        or new_priority != task.priority
+        or new_due_date != task.due_date
+    )
+
+    if not details_changed and not assignee_changed:
+        if not (
+            has_permission(identity, "task:write:own")
+            or has_permission(identity, "task:assign:department")
+        ):
+            _audit_task_denial(
+                db,
+                identity=identity,
+                session_id=session_id,
+                correlation_id=correlation_id,
+                action="task.update",
+                resource_id=str(task.id),
+                reason="missing_task_write_or_assign_permission",
+            )
+            raise TaskForbiddenError("Missing required permission to modify tasks.")
 
     if details_changed:
         if not has_permission(identity, "task:write:own"):
@@ -722,28 +768,11 @@ def update_task(
         )
         task.assignee_user_id = resolved_assignee_id
 
-    if "title" in fields_set and payload.title is not None:
-        cleaned_title = payload.title.strip()
-        if not cleaned_title:
-            raise TaskValidationError("Task title must not be empty.")
-        task.title = cleaned_title
-
-    if "description" in fields_set and payload.description is not None:
-        cleaned_desc = payload.description.strip()
-        if not cleaned_desc:
-            raise TaskValidationError("Task description must not be empty.")
-        task.description = cleaned_desc
-
-    normalized_status, normalized_priority = _validate_status_and_priority(
-        payload.status if "status" in fields_set else None,
-        payload.priority if "priority" in fields_set else None,
-    )
-    if normalized_status is not None:
-        task.status = normalized_status
-    if normalized_priority is not None:
-        task.priority = normalized_priority
-    if "due_date" in fields_set:
-        task.due_date = payload.due_date
+    task.title = new_title
+    task.description = new_desc
+    task.status = new_status
+    task.priority = new_priority
+    task.due_date = new_due_date
 
     event_type = "task.assign" if assignee_changed and not details_changed else "task.update"
     _record_task_audit(

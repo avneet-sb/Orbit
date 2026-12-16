@@ -251,3 +251,75 @@ def test_explicit_deny_override_blocks_task_write_and_assign(
         json={"assignee_user_id": str(maya.id)},
     )
     assert res.status_code == 403
+
+
+def test_scope_own_and_assignment_only_override_edge_cases(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    elena = db_session.scalar(select(User).where(User.email == "elena.rostova@acme.test"))
+    maya = db_session.scalar(select(User).where(User.email == "maya.patel@acme.test"))
+    read_own_perm = db_session.scalar(select(Permission).where(Permission.code == "task:read:own"))
+    write_own_perm = db_session.scalar(select(Permission).where(Permission.code == "task:write:own"))
+    assert elena is not None and maya is not None
+    assert read_own_perm is not None and write_own_perm is not None
+
+    # Deny task:read:own and task:write:own on Elena (she still has task:read:department and task:assign:department)
+    db_session.add_all(
+        [
+            UserPermissionOverride(
+                user_id=elena.id,
+                permission_id=read_own_perm.id,
+                effect="DENY",
+                reason="Deny own-scope read",
+            ),
+            UserPermissionOverride(
+                user_id=elena.id,
+                permission_id=write_own_perm.id,
+                effect="DENY",
+                reason="Deny detail edits",
+            ),
+        ]
+    )
+    db_session.flush()
+
+    _login(client, "elena.rostova@acme.test")
+
+    # ?scope=own must be denied when task:read:own is denied
+    own_res = client.get("/api/tasks", params={"scope": "own"})
+    assert own_res.status_code == 403
+
+    # Assignment-only PATCH succeeds even when unchanged detail fields are echoed
+    tsk_05 = db_session.scalar(select(Task).where(Task.id == acme_uuid("task", "TSK-05")))
+    assert tsk_05 is not None
+    assign_res = client.patch(
+        f"/api/tasks/{tsk_05.id}",
+        json={
+            "title": tsk_05.title,
+            "description": tsk_05.description,
+            "status": tsk_05.status,
+            "priority": tsk_05.priority,
+            "due_date": tsk_05.due_date.isoformat() if tsk_05.due_date else None,
+            "assignee_user_id": str(maya.id),
+        },
+    )
+    assert assign_res.status_code == 200, assign_res.text
+    assert assign_res.json()["assignee"]["email"] == "maya.patel@acme.test"
+
+    # Detail change is still denied when task:write:own is denied
+    detail_res = client.patch(f"/api/tasks/{tsk_05.id}", json={"status": "BLOCKED"})
+    assert detail_res.status_code == 403
+
+    # Empty PATCH is denied for an Employee whose task:write:own is denied
+    db_session.add(
+        UserPermissionOverride(
+            user_id=maya.id,
+            permission_id=write_own_perm.id,
+            effect="DENY",
+            reason="Freeze own task edits",
+        )
+    )
+    db_session.flush()
+    _login(client, "maya.patel@acme.test")
+    empty_res = client.patch(f"/api/tasks/{tsk_05.id}", json={})
+    assert empty_res.status_code == 403

@@ -6,6 +6,7 @@ import {
   ApiError,
   createTask,
   fetchTaskAssignees,
+  fetchTaskDetail,
   fetchTaskProjects,
   fetchTasks,
   ProjectSummary,
@@ -40,6 +41,23 @@ const CONTROL_STYLE = {
   backgroundColor: "var(--color-surface-card)",
   color: "var(--color-ink)",
   fontSize: "14px",
+} as const;
+
+const TEXTAREA_STYLE = {
+  padding: "10px 14px",
+  borderRadius: "var(--rounded-md)",
+  border: "1px solid var(--color-hairline-strong)",
+  backgroundColor: "var(--color-surface-card)",
+  color: "var(--color-ink)",
+  fontSize: "14px",
+  fontFamily: "inherit",
+} as const;
+
+const FIELD_LABEL_STYLE = {
+  display: "flex",
+  flexDirection: "column" as const,
+  gap: "6px",
+  fontSize: "13px",
 } as const;
 
 const SECTION_LABEL_STYLE = {
@@ -84,9 +102,9 @@ function StatusPill({ status }: { status: TaskStatus }) {
   const isBlocked = status === "BLOCKED";
   const isProgress = status === "IN_PROGRESS";
   const bg = isDone
-    ? "rgba(31, 138, 101, 0.12)"
+    ? "color-mix(in srgb, var(--color-semantic-success) 12%, transparent)"
     : isBlocked
-      ? "rgba(207, 45, 86, 0.12)"
+      ? "color-mix(in srgb, var(--color-semantic-error) 12%, transparent)"
       : isProgress
         ? "var(--color-ink)"
         : "var(--color-surface-strong)";
@@ -109,7 +127,7 @@ function StatusPill({ status }: { status: TaskStatus }) {
         color,
         fontSize: "11px",
         fontWeight: 600,
-        letterSpacing: "0.7px",
+        letterSpacing: "0.88px",
         textTransform: "uppercase",
         whiteSpace: "nowrap",
       }}
@@ -244,11 +262,18 @@ function TasksWorkspace({ user }: { user: UserIdentity }) {
     setSearchQuery(searchInput.trim());
   }
 
-  function handleSelectTask(task: TaskSummary) {
+  async function handleSelectTask(task: TaskSummary) {
     setSelectedTask(task);
     syncEditForm(task);
     setNotice(null);
     setError(null);
+    try {
+      const detail = await fetchTaskDetail(task.id);
+      setSelectedTask(detail);
+      syncEditForm(detail);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to load task details.");
+    }
   }
 
   async function handleCreateSubmit(e: FormEvent) {
@@ -292,13 +317,15 @@ function TasksWorkspace({ user }: { user: UserIdentity }) {
     setError(null);
     setNotice(null);
     try {
-      const payload: Parameters<typeof updateTask>[1] = {
-        title: editTitle.trim(),
-        description: editDescription.trim(),
-        status: editStatus,
-        priority: editPriority,
-        due_date: editDueDate || null,
-      };
+      const payload: Parameters<typeof updateTask>[1] = canWriteOwn
+        ? {
+            title: editTitle.trim(),
+            description: editDescription.trim(),
+            status: editStatus,
+            priority: editPriority,
+            due_date: editDueDate || null,
+          }
+        : {};
       if (canAssignDept) {
         payload.assignee_user_id = editAssigneeId || null;
       }
@@ -342,9 +369,9 @@ function TasksWorkspace({ user }: { user: UserIdentity }) {
           <p style={SECTION_LABEL_STYLE}>Acme Technologies · Workstreams</p>
           <h1
             style={{
-              fontSize: "32px",
+              fontSize: "36px",
               fontWeight: 400,
-              letterSpacing: "-0.6px",
+              letterSpacing: "-0.72px",
               lineHeight: 1.2,
               marginTop: "6px",
             }}
@@ -413,7 +440,7 @@ function TasksWorkspace({ user }: { user: UserIdentity }) {
             padding: "12px 16px",
             borderRadius: "var(--rounded-md)",
             border: "1px solid var(--color-semantic-error)",
-            backgroundColor: "rgba(207, 45, 86, 0.08)",
+            backgroundColor: "color-mix(in srgb, var(--color-semantic-error) 8%, transparent)",
             color: "var(--color-semantic-error)",
             fontSize: "14px",
           }}
@@ -427,7 +454,7 @@ function TasksWorkspace({ user }: { user: UserIdentity }) {
             padding: "12px 16px",
             borderRadius: "var(--rounded-md)",
             border: "1px solid var(--color-semantic-success)",
-            backgroundColor: "rgba(31, 138, 101, 0.08)",
+            backgroundColor: "color-mix(in srgb, var(--color-semantic-success) 8%, transparent)",
             color: "var(--color-semantic-success)",
             fontSize: "14px",
           }}
@@ -537,7 +564,7 @@ function TasksWorkspace({ user }: { user: UserIdentity }) {
             </label>
           </div>
 
-          <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "13px" }}>
+          <label style={FIELD_LABEL_STYLE}>
             Description
             <textarea
               value={createDescription}
@@ -545,15 +572,7 @@ function TasksWorkspace({ user }: { user: UserIdentity }) {
               rows={3}
               required
               placeholder="Describe the task scope and acceptance criteria..."
-              style={{
-                padding: "10px 14px",
-                borderRadius: "var(--rounded-md)",
-                border: "1px solid var(--color-hairline-strong)",
-                backgroundColor: "var(--color-surface-card)",
-                color: "var(--color-ink)",
-                fontSize: "14px",
-                fontFamily: "inherit",
-              }}
+              style={TEXTAREA_STYLE}
             />
           </label>
 
@@ -586,10 +605,11 @@ function TasksWorkspace({ user }: { user: UserIdentity }) {
               style={{
                 border: "none",
                 background: "transparent",
-                color: "var(--color-primary)",
+                color: "var(--color-ink)",
                 fontSize: "13px",
                 fontWeight: 500,
                 cursor: "pointer",
+                textDecoration: "underline",
               }}
             >
               Show all projects
@@ -615,7 +635,7 @@ function TasksWorkspace({ user }: { user: UserIdentity }) {
                   textAlign: "left",
                   backgroundColor: "var(--color-surface-card)",
                   border: isSelected
-                    ? "1px solid var(--color-primary)"
+                    ? "1px solid var(--color-ink)"
                     : "1px solid var(--color-hairline)",
                   borderRadius: "var(--rounded-lg)",
                   padding: "16px",
@@ -721,14 +741,20 @@ function TasksWorkspace({ user }: { user: UserIdentity }) {
       </form>
 
       {/* Split Task List + Detail Panel */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "minmax(0, 1.35fr) minmax(0, 1fr)",
-          gap: "20px",
-          alignItems: "start",
-        }}
-      >
+      <style jsx>{`
+        .tasks-split-grid {
+          display: grid;
+          grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+          gap: 20px;
+          align-items: start;
+        }
+        @media (max-width: 900px) {
+          .tasks-split-grid {
+            grid-template-columns: 1fr;
+          }
+        }
+      `}</style>
+      <div className="tasks-split-grid">
         {/* Task List */}
         <div
           style={{
@@ -773,7 +799,7 @@ function TasksWorkspace({ user }: { user: UserIdentity }) {
                         ? "var(--color-canvas-soft)"
                         : "var(--color-surface-card)",
                       borderLeft: isSelected
-                        ? "3px solid var(--color-primary)"
+                        ? "3px solid var(--color-ink)"
                         : "3px solid transparent",
                       cursor: "pointer",
                       display: "flex",
@@ -892,7 +918,7 @@ function TasksWorkspace({ user }: { user: UserIdentity }) {
                 />
               </label>
 
-              <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "13px" }}>
+              <label style={FIELD_LABEL_STYLE}>
                 Description
                 <textarea
                   value={editDescription}
@@ -900,15 +926,7 @@ function TasksWorkspace({ user }: { user: UserIdentity }) {
                   disabled={!canWriteOwn}
                   rows={4}
                   required
-                  style={{
-                    padding: "10px 14px",
-                    borderRadius: "var(--rounded-md)",
-                    border: "1px solid var(--color-hairline-strong)",
-                    backgroundColor: "var(--color-surface-card)",
-                    color: "var(--color-ink)",
-                    fontSize: "14px",
-                    fontFamily: "inherit",
-                  }}
+                  style={TEXTAREA_STYLE}
                 />
               </label>
 
