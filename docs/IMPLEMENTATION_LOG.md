@@ -29,3 +29,18 @@
 
 ### Next Task
 - Phase 1 — Ticket 02: Business Auth, Pending Registration & Tester Shell.
+
+## Phase 1 — Ticket 02: Business Registration, Pending-Account Lifecycle, Session Auth & Tester Product Shell
+
+**Status:** Complete and verified
+
+### Implemented
+- JWT helpers (`create_access_token`, `decode_access_token`, `hash_token`) in `backend/app/core/security.py` and JWT settings in `backend/app/core/config.py` (`PyJWT==2.10.1`).
+- Correlation ID HTTP middleware in `backend/app/main.py`.
+- Business auth schemas (`backend/app/schemas/auth.py`), service (`backend/app/auth/service.py`), dependencies (`backend/app/auth/dependencies.py`), and routes (`backend/app/api/auth.py`, `backend/app/api/business.py`).
+- PostgreSQL-backed auth & lifecycle integration tests (`backend/tests/test_auth_lifecycle.py`).
+- Frontend API client (`frontend/lib/api.ts`), `AppShell` (`frontend/components/AppShell.tsx`), `ModulePlaceholder` (`frontend/components/ModulePlaceholder.tsx`), auth pages (`/login`, `/register`, `/pending`), `/dashboard`, and module placeholders (`/chat`, `/knowledge`, `/email`, `/tasks`, `/tickets`, `/directory`).
+- Documentation: `docs/USER_GUIDE.md`, `docs/API.md`, and updates to `docs/DEVELOPER_GUIDE.md`.
+
+### Next Task
+- Phase 1 — Ticket 03: Centralized RBAC policy layer & Super Admin account management.

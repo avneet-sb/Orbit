@@ -8,18 +8,20 @@ This guide documents the implemented architecture, local tooling, and verificati
 orbit/
 ├── backend/
 │   ├── app/
-│   │   ├── api/            # FastAPI routers (health.py implemented; auth/admin/dev planned)
-│   │   ├── core/           # Config (config.py), password hashing (security.py)
+│   │   ├── api/            # FastAPI routers (health.py, auth.py, business.py)
+│   │   ├── auth/           # Business auth service & session dependencies
+│   │   ├── core/           # Config (config.py), password & JWT security (security.py)
 │   │   ├── db/
 │   │   │   ├── models/     # SQLAlchemy ORM models (identity.py, audit.py)
 │   │   │   ├── seed.py     # Deterministic Acme departments, roles & permissions seed
 │   │   │   └── session.py  # Engine, SessionLocal, Base, get_db
+│   │   ├── schemas/        # Pydantic request/response schemas (auth.py)
 │   │   ├── services/       # audit.py, bootstrap.py
 │   │   ├── cli.py          # Local-only operator CLI (seed, bootstrap-super-admin, bootstrap-developer)
-│   │   └── main.py         # FastAPI application entrypoint
+│   │   └── main.py         # FastAPI application entrypoint + correlation ID middleware
 │   ├── migrations/         # Alembic migrations
 │   └── tests/              # Pytest suite (PostgreSQL orbit_test harness)
-├── frontend/               # Next.js + TypeScript UI (Phase 0 shell)
+├── frontend/               # Next.js + TypeScript UI (/login, /register, /pending, /dashboard, module shells)
 ├── infrastructure/         # PostgreSQL + pgvector init scripts
 └── docs/                   # Developer, RBAC, schema, and implementation docs
 ```
@@ -69,8 +71,14 @@ Environment variables (`ORBIT_BOOTSTRAP_ADMIN_*` and `ORBIT_BOOTSTRAP_DEV_*`) ar
   .venv/bin/pytest -v
   ```
 
+### Business Auth, Session Lifecycle & Tester Shell (Phase 1 Ticket 02)
+- **Registration (`POST /api/auth/register`):** Creates `User` in `PENDING` status with scrypt password hashing (`backend/app/core/security.py`). `RegisterRequest` uses `extra="forbid"` to reject any client-supplied role, status, or privilege fields.
+- **Session Auth (`POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`):** Issues an `HttpOnly` JWT cookie (`orbit_business_session`, `aud="orbit-business"`, `iss="orbit"`) bound to a server-side `sessions` row (`token_hash` = SHA-256). `get_current_active_user` checks both `sessions.revoked_at`/`expires_at` and live `users.status == "ACTIVE"` on every request so deactivated users are immediately rejected.
+- **Correlation & Audit:** `correlation_id_middleware` in `backend/app/main.py` attaches `X-Correlation-ID` to every request/response. Registration, login (success/failure/denied), and logout emit durable `audit_events` with `session_id` and `correlation_id`.
+- **Frontend Tester Shell:** `/login`, `/register`, `/pending`, `/dashboard`, and module placeholders (`/chat`, `/knowledge`, `/email`, `/tasks`, `/tickets`, `/directory`) built with the design-system tokens in `frontend/app/globals.css`.
+
 ## 3. Planned & Deferred Functionality
 
-- **Planned (Phase 1 Tickets 02–04):** Business registration/login/session APIs, tester UI shell, centralized RBAC policy enforcement, Super Admin user management UI/API, and isolated Developer Console auth/shell.
+- **Planned (Phase 1 Tickets 03–04):** Centralized RBAC policy enforcement, Super Admin user management UI/API, and isolated Developer Console auth/shell (`aud=orbit-developer`).
 - **Planned (Phase 2–3):** Company seed data, Knowledge Base/Email/Tasks/IT Service Desk/Directory modules, Ollama provider, Orchestrator, specialist agents, tool registry, and approval workflows.
 - **Deferred (Post-Initial-Release):** Automated risk validation engine (`Scenario`, `ScenarioEvaluation`, `EvidenceRecord`).

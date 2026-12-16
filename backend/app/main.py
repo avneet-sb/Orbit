@@ -1,6 +1,10 @@
-from fastapi import FastAPI
+import uuid
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.auth import router as auth_router
+from app.api.business import router as business_router
 from app.api.health import router as health_router
 from app.core.config import get_settings
 
@@ -20,7 +24,20 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def correlation_id_middleware(request: Request, call_next):
+    """Attach a per-request correlation ID and echo it in X-Correlation-ID."""
+    correlation_id = request.headers.get("X-Correlation-ID") or str(uuid.uuid4())
+    request.state.correlation_id = correlation_id
+    response = await call_next(request)
+    response.headers["X-Correlation-ID"] = correlation_id
+    return response
+
+
 app.include_router(health_router)
+app.include_router(auth_router)
+app.include_router(business_router)
 
 
 @app.get("/")

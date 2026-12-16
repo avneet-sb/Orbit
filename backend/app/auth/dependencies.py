@@ -1,0 +1,116 @@
+import uuid
+from dataclasses import dataclass
+
+import jwt
+from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+
+from app.auth.service import build_user_identity
+from app.core.config import get_settings
+from app.core.security import BUSINESS_JWT_AUDIENCE, decode_access_token, hash_token
+from app.db.models import Role, RolePermission, SessionRecord, User, UserRole
+from app.db.session import get_db, utc_now
+from app.schemas.auth import UserIdentityResponse
+
+
+@dataclass(frozen=True)
+class AuthenticatedBusinessContext:
+    """Authenticated business user, server-side session, and resolved RBAC identity."""
+
+    user: User
+    session: SessionRecord
+    identity: UserIdentityResponse
+
+
+def extract_business_token(request: Request) -> str | None:
+    """Extract JWT from the HttpOnly business session cookie or Authorization Bearer header."""
+    settings = get_settings()
+    cookie_token = request.cookies.get(settings.jwt_cookie_name)
+    if cookie_token:
+        return cookie_token
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        return auth_header.removeprefix("Bearer ").strip() or None
+    return None
+
+
+def resolve_business_session(
+    request: Request,
+    db: Session,
+) -> AuthenticatedBusinessContext | None:
+    """Resolve and validate the business JWT + server-side session, returning None if absent/invalid."""
+    token = extract_business_token(request)
+    if not token:
+        return None
+    try:
+        payload = decode_access_token(token, audience=BUSINESS_JWT_AUDIENCE)
+        user_id = uuid.UUID(str(payload["sub"]))
+        session_id = uuid.UUID(str(payload["sid"]))
+    except (jwt.PyJWTError, KeyError, ValueError):
+        return None
+
+    session = db.scalar(
+        select(SessionRecord).where(
+            SessionRecord.id == session_id,
+            SessionRecord.principal_type == "USER",
+            SessionRecord.user_id == user_id,
+        )
+    )
+    if session is None or session.revoked_at is not None:
+        return None
+    if session.token_hash != hash_token(token):
+        return None
+    if session.expires_at <= utc_now():
+        return None
+
+    user = db.scalar(
+        select(User)
+        .options(
+            selectinload(User.department),
+            selectinload(User.user_roles)
+            .selectinload(UserRole.role)
+            .selectinload(Role.role_permissions)
+            .selectinload(RolePermission.permission),
+        )
+        .where(User.id == user_id)
+    )
+    if user is None:
+        return None
+
+    identity = build_user_identity(db, user)
+    return AuthenticatedBusinessContext(user=user, session=session, identity=identity)
+
+
+def get_current_active_user(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> AuthenticatedBusinessContext:
+    """Require an authenticated, non-revoked session for an ACTIVE business user."""
+    ctx = resolve_business_session(request, db)
+    if ctx is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required.",
+        )
+
+    if ctx.user.status == "PENDING":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "message": "Your account is pending approval by an administrator.",
+                "code": "ACCOUNT_PENDING",
+                "status": "PENDING",
+            },
+        )
+    if ctx.user.status != "ACTIVE":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "message": "Your account has been deactivated.",
+                "code": "ACCOUNT_DEACTIVATED",
+                "status": ctx.user.status,
+            },
+        )
+
+    return ctx

@@ -1,11 +1,72 @@
 import hashlib
 import hmac
 import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import jwt
+
+from app.core.config import get_settings
 
 _SCRYPT_N = 16384
 _SCRYPT_R = 8
 _SCRYPT_P = 1
 _KEY_LEN = 32
+
+BUSINESS_JWT_AUDIENCE = "orbit-business"
+JWT_ISSUER = "orbit"
+
+
+def hash_token(token: str) -> str:
+    """Return a SHA-256 hex digest for a raw session token."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def create_access_token(
+    *,
+    subject: str,
+    session_id: str,
+    audience: str = BUSINESS_JWT_AUDIENCE,
+    expires_delta: timedelta | None = None,
+) -> tuple[str, datetime]:
+    """Create a signed JWT access token bound to a server-side session ID."""
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    expire_at = now + (
+        expires_delta
+        if expires_delta is not None
+        else timedelta(minutes=settings.jwt_access_token_expire_minutes)
+    )
+    payload: dict[str, Any] = {
+        "sub": subject,
+        "sid": session_id,
+        "aud": audience,
+        "iss": JWT_ISSUER,
+        "iat": int(now.timestamp()),
+        "exp": int(expire_at.timestamp()),
+    }
+    token = jwt.encode(
+        payload,
+        settings.jwt_secret_key,
+        algorithm=settings.jwt_algorithm,
+    )
+    return token, expire_at
+
+
+def decode_access_token(
+    token: str,
+    *,
+    audience: str = BUSINESS_JWT_AUDIENCE,
+) -> dict[str, Any]:
+    """Decode and validate a signed JWT access token."""
+    settings = get_settings()
+    return jwt.decode(
+        token,
+        settings.jwt_secret_key,
+        algorithms=[settings.jwt_algorithm],
+        audience=audience,
+        issuer=JWT_ISSUER,
+    )
 
 
 def hash_password(password: str) -> str:

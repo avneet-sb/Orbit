@@ -1,0 +1,48 @@
+# Orbit User Guide
+
+Welcome to **Orbit**, the internal operations assistant for **Acme Technologies**.
+
+---
+
+## 1. Account Registration & Approval
+
+1. Open Orbit and click **Request an account** (or navigate to `/register`).
+2. Enter your **Full name**, **Work email**, and **Password** (minimum 8 characters), then submit.
+3. Newly registered accounts always start in **`PENDING`** status. You cannot sign in or access company modules until an Acme Technologies **Super Admin** approves your account and assigns your business role.
+4. After registering, you will see the **Account Pending Approval** screen (`/pending`). Once a Super Admin activates your account, return to `/login` to sign in.
+
+> **Note:** Business accounts are distinct from the separate platform **Developer** administration identity, which is managed outside the Acme Technologies employee workspace.
+
+---
+
+## 2. Signing In, Sessions & Signing Out
+
+- **Sign in (`/login`):** Enter your work email and password.
+  - If your account is still `PENDING`, you will be directed to `/pending`.
+  - If your account has been `DEACTIVATED` by an administrator, sign-in is blocked and any active session is immediately invalidated.
+- **Session controls:** Your active session is shown in the top-right header along with your name, assigned role(s), and department. Click **Sign out** at any time to end your session.
+
+---
+
+## 3. Business Roles at Acme Technologies
+
+| Role | What You Can Access |
+|---|---|
+| **Employee** | Orbit Chat, company-wide Knowledge Base documents, your own Email, your own Tasks, your own IT Service Desk tickets & access requests, and the Employee Directory. |
+| **Manager** | Everything in Employee, plus reading and assigning tasks within your department and writing department Knowledge Base documents. |
+| **HR Admin** | Everything in Employee, plus HR-restricted Knowledge Base documents, department Knowledge Base authoring, and designated HR records. |
+| **IT Admin** | Everything in Employee, plus IT-restricted Knowledge Base documents, department Knowledge Base authoring, and IT ticket/access-request management. |
+| **Super Admin** | Organization-wide business administration, including approving pending accounts, activating/deactivating users, and assigning business roles. |
+
+---
+
+## 4. Workspace Navigation
+
+Once signed in, you land on the **Acme Technologies Dashboard** (`/dashboard`), which provides quick access to:
+
+- **Orbit Chat (`/chat`):** Internal AI assistant workspace.
+- **Knowledge Base (`/knowledge`):** Company policies, engineering guides, and department documents.
+- **Email (`/email`):** Internal simulated company email workspace.
+- **Task Management (`/tasks`):** Project and team task tracking.
+- **IT Service Desk (`/tickets`):** Support tickets and simulated resource access requests.
+- **Employee Directory (`/directory`):** Acme Technologies colleague and department lookup.

@@ -30,6 +30,12 @@ class Settings(BaseSettings):
     ollama_chat_model: str = "gemma3:4b"
     ollama_embedding_model: str = "embeddinggemma"
 
+    jwt_secret_key: str = "change-me-local-dev-jwt-secret-key"
+    jwt_algorithm: str = "HS256"
+    jwt_access_token_expire_minutes: int = 60
+    jwt_cookie_name: str = "orbit_business_session"
+    jwt_cookie_secure: bool = False
+
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
 
