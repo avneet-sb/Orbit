@@ -74,12 +74,12 @@ const SECTION_LABEL_STYLE = {
   color: "var(--color-muted)",
 } as const;
 
-function buttonStyle(variant: "primary" | "secondary" | "danger", disabled = false) {
+function buttonStyle(variant: "primary" | "secondary" | "activeTab", disabled = false) {
   const bg =
     variant === "primary"
       ? "var(--color-primary)"
-      : variant === "danger"
-        ? "var(--color-semantic-error)"
+      : variant === "activeTab"
+        ? "var(--color-ink)"
         : "var(--color-surface-card)";
   const color = variant === "secondary" ? "var(--color-ink)" : "var(--color-on-primary)";
   return {
@@ -134,13 +134,13 @@ function StatusPill({ status }: { status: string }) {
     <span
       style={{
         display: "inline-block",
-        padding: "3px 8px",
-        borderRadius: "var(--rounded-xs)",
+        padding: "4px 10px",
+        borderRadius: "var(--rounded-pill)",
         backgroundColor: bg,
         color,
         fontSize: "11px",
         fontWeight: 600,
-        letterSpacing: "0.4px",
+        letterSpacing: "0.88px",
         textTransform: "uppercase",
         whiteSpace: "nowrap",
       }}
@@ -390,7 +390,7 @@ export default function TicketsPage() {
       setReqRole("");
       setReqJustification("");
       setShowNewRequest(false);
-      setNotice(`Submitted simulated access request ${created.request_number}.`);
+      setNotice(`Submitted access request ${created.request_number}.`);
       await loadAccessRequests({ scopeOverride: requestScope, selectId: created.id });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to submit access request.");
@@ -411,9 +411,7 @@ export default function TicketsPage() {
       });
       setSelectedRequest(updated);
       setDecisionNotes(updated.decision_notes ?? "");
-      setNotice(
-        `Access request ${updated.request_number} marked ${updated.status} (local simulation + audit event).`,
-      );
+      setNotice(`Access request ${updated.request_number} marked ${updated.status}.`);
       await loadAccessRequests({ scopeOverride: requestScope, selectId: updated.id });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to record access decision.");
@@ -450,7 +448,7 @@ export default function TicketsPage() {
               IT Service Desk
             </h1>
             <p style={{ fontSize: "14px", color: "var(--color-body)", marginTop: "6px" }}>
-              Submit IT support tickets, request simulated system access, and track resolution status.
+              Submit IT support tickets, request system access, and track resolution status.
             </p>
           </div>
 
@@ -459,7 +457,7 @@ export default function TicketsPage() {
               type="button"
               onClick={() => setActiveTab("tickets")}
               style={{
-                ...buttonStyle(activeTab === "tickets" ? "primary" : "secondary"),
+                ...buttonStyle(activeTab === "tickets" ? "activeTab" : "secondary"),
               }}
             >
               Support Tickets ({tickets.length})
@@ -468,7 +466,7 @@ export default function TicketsPage() {
               type="button"
               onClick={() => setActiveTab("access_requests")}
               style={{
-                ...buttonStyle(activeTab === "access_requests" ? "primary" : "secondary"),
+                ...buttonStyle(activeTab === "access_requests" ? "activeTab" : "secondary"),
               }}
             >
               Access Requests ({accessRequests.length})
@@ -1038,7 +1036,7 @@ export default function TicketsPage() {
                   gap: "14px",
                 }}
               >
-                <div style={SECTION_LABEL_STYLE}>Submit Simulated System Access Request</div>
+                <div style={SECTION_LABEL_STYLE}>Submit System Access Request</div>
                 <div
                   style={{
                     display: "grid",
@@ -1209,7 +1207,7 @@ export default function TicketsPage() {
                             color: "var(--color-muted)",
                           }}
                         >
-                          {selectedRequest.request_number} · Simulated Access Workflow
+                          {selectedRequest.request_number} · Access Request
                         </div>
                         <h2
                           style={{
@@ -1299,7 +1297,7 @@ export default function TicketsPage() {
                         }}
                       >
                         <div style={SECTION_LABEL_STYLE}>
-                          IT Admin Access Decision (Simulated Local State)
+                          IT Admin Access Decision
                         </div>
                         <label style={FIELD_LABEL_STYLE}>
                           <span>Decision Notes</span>
@@ -1316,7 +1314,11 @@ export default function TicketsPage() {
                             type="button"
                             disabled={submittingDecision}
                             onClick={() => void handleDecision("DENIED")}
-                            style={buttonStyle("danger", submittingDecision)}
+                            style={{
+                              ...buttonStyle("secondary", submittingDecision),
+                              borderColor: "var(--color-semantic-error)",
+                              color: "var(--color-semantic-error)",
+                            }}
                           >
                             Deny Request
                           </button>

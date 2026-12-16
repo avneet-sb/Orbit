@@ -201,6 +201,70 @@ def _load_access_request(db: Session, request_id: uuid.UUID) -> AccessRequest:
     return req
 
 
+def _resolve_list_scope(
+    db: Session,
+    *,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str | None,
+    scope: str | None,
+    can_view_all: bool,
+    can_view_own: bool,
+    action: str,
+    resource_type: str,
+    all_denied_reason: str,
+    all_denied_message: str,
+    own_denied_reason: str,
+    own_denied_message: str,
+) -> str:
+    if scope is not None:
+        normalized_scope = scope.strip().lower()
+        if normalized_scope not in VALID_SCOPES:
+            raise TicketValidationError("Scope must be one of: own, all.")
+        if normalized_scope == "all" and not can_view_all:
+            _audit_denial(
+                db,
+                identity=identity,
+                session_id=session_id,
+                correlation_id=correlation_id,
+                action=action,
+                resource_type=resource_type,
+                resource_id="all",
+                reason=all_denied_reason,
+            )
+            raise TicketForbiddenError(all_denied_message)
+        if normalized_scope == "own" and not (can_view_own or can_view_all):
+            _audit_denial(
+                db,
+                identity=identity,
+                session_id=session_id,
+                correlation_id=correlation_id,
+                action=action,
+                resource_type=resource_type,
+                resource_id="own",
+                reason=own_denied_reason,
+            )
+            raise TicketForbiddenError(own_denied_message)
+        return normalized_scope
+
+    if can_view_all:
+        return "all"
+    if can_view_own:
+        return "own"
+
+    _audit_denial(
+        db,
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        action=action,
+        resource_type=resource_type,
+        resource_id="own",
+        reason=own_denied_reason,
+    )
+    raise TicketForbiddenError(own_denied_message)
+
+
 def list_tickets(
     db: Session,
     *,
@@ -216,53 +280,21 @@ def list_tickets(
     """List tickets within caller's own or all-management scope."""
     can_manage_all = has_permission(identity, "ticket:manage:all")
     can_read_own = has_permission(identity, "ticket:read:own")
-
-    if scope is not None:
-        normalized_scope = scope.strip().lower()
-        if normalized_scope not in VALID_SCOPES:
-            raise TicketValidationError("Scope must be one of: own, all.")
-        if normalized_scope == "all" and not can_manage_all:
-            _audit_denial(
-                db,
-                identity=identity,
-                session_id=session_id,
-                correlation_id=correlation_id,
-                action="ticket.list",
-                resource_type="ticket",
-                resource_id="all",
-                reason="missing_ticket_manage_all_permission",
-            )
-            raise TicketForbiddenError("You do not have permission to view all IT tickets.")
-        if normalized_scope == "own" and not (can_read_own or can_manage_all):
-            _audit_denial(
-                db,
-                identity=identity,
-                session_id=session_id,
-                correlation_id=correlation_id,
-                action="ticket.list",
-                resource_type="ticket",
-                resource_id="own",
-                reason="missing_ticket_read_permission",
-            )
-            raise TicketForbiddenError("You do not have permission to view IT tickets.")
-        effective_scope = normalized_scope
-    else:
-        if can_manage_all:
-            effective_scope = "all"
-        elif can_read_own:
-            effective_scope = "own"
-        else:
-            _audit_denial(
-                db,
-                identity=identity,
-                session_id=session_id,
-                correlation_id=correlation_id,
-                action="ticket.list",
-                resource_type="ticket",
-                resource_id="own",
-                reason="missing_ticket_read_permission",
-            )
-            raise TicketForbiddenError("You do not have permission to view IT tickets.")
+    effective_scope = _resolve_list_scope(
+        db,
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        scope=scope,
+        can_view_all=can_manage_all,
+        can_view_own=can_read_own,
+        action="ticket.list",
+        resource_type="ticket",
+        all_denied_reason="missing_ticket_manage_all_permission",
+        all_denied_message="You do not have permission to view all IT tickets.",
+        own_denied_reason="missing_ticket_read_permission",
+        own_denied_message="You do not have permission to view IT tickets.",
+    )
 
     stmt = select(Ticket).options(
         selectinload(Ticket.department),
@@ -556,53 +588,21 @@ def list_access_requests(
     """List simulated access requests within caller's own or approval scope."""
     can_approve_all = has_permission(identity, "access_request:approve:all")
     can_create_own = has_permission(identity, "access_request:create:own")
-
-    if scope is not None:
-        normalized_scope = scope.strip().lower()
-        if normalized_scope not in VALID_SCOPES:
-            raise TicketValidationError("Scope must be one of: own, all.")
-        if normalized_scope == "all" and not can_approve_all:
-            _audit_denial(
-                db,
-                identity=identity,
-                session_id=session_id,
-                correlation_id=correlation_id,
-                action="access_request.list",
-                resource_type="access_request",
-                resource_id="all",
-                reason="missing_access_request_approve_all_permission",
-            )
-            raise TicketForbiddenError("You do not have permission to view all access requests.")
-        if normalized_scope == "own" and not (can_create_own or can_approve_all):
-            _audit_denial(
-                db,
-                identity=identity,
-                session_id=session_id,
-                correlation_id=correlation_id,
-                action="access_request.list",
-                resource_type="access_request",
-                resource_id="own",
-                reason="missing_access_request_permission",
-            )
-            raise TicketForbiddenError("You do not have permission to view access requests.")
-        effective_scope = normalized_scope
-    else:
-        if can_approve_all:
-            effective_scope = "all"
-        elif can_create_own:
-            effective_scope = "own"
-        else:
-            _audit_denial(
-                db,
-                identity=identity,
-                session_id=session_id,
-                correlation_id=correlation_id,
-                action="access_request.list",
-                resource_type="access_request",
-                resource_id="own",
-                reason="missing_access_request_permission",
-            )
-            raise TicketForbiddenError("You do not have permission to view access requests.")
+    effective_scope = _resolve_list_scope(
+        db,
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        scope=scope,
+        can_view_all=can_approve_all,
+        can_view_own=can_create_own,
+        action="access_request.list",
+        resource_type="access_request",
+        all_denied_reason="missing_access_request_approve_all_permission",
+        all_denied_message="You do not have permission to view all access requests.",
+        own_denied_reason="missing_access_request_permission",
+        own_denied_message="You do not have permission to view access requests.",
+    )
 
     stmt = select(AccessRequest).options(
         selectinload(AccessRequest.requester),

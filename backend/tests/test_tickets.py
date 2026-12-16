@@ -10,9 +10,11 @@ from app.db.models import (
     AccessRequest,
     AuditEvent,
     Permission,
+    Role,
     Ticket,
     User,
     UserPermissionOverride,
+    UserRole,
 )
 from app.db.seed import seed_baseline_data
 from app.db.session import get_db
@@ -338,3 +340,27 @@ def test_explicit_deny_override_blocks_access_request_create(
         ).status_code
         == 403
     )
+
+
+def test_super_admin_can_manage_tickets_and_approve_access_requests(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    victor = db_session.scalar(select(User).where(User.email == "victor.hale@acme.test"))
+    super_admin_role = db_session.scalar(select(Role).where(Role.name == "Super Admin"))
+    assert victor is not None and super_admin_role is not None
+
+    db_session.add(UserRole(user_id=victor.id, role_id=super_admin_role.id))
+    db_session.flush()
+
+    _login(client, "victor.hale@acme.test")
+
+    tickets_res = client.get("/api/tickets")
+    assert tickets_res.status_code == 200
+    assert tickets_res.json()["scope"] == "all"
+    assert tickets_res.json()["can_manage_all"] is True
+
+    requests_res = client.get("/api/tickets/access-requests")
+    assert requests_res.status_code == 200
+    assert requests_res.json()["scope"] == "all"
+    assert requests_res.json()["can_approve_access_requests"] is True
