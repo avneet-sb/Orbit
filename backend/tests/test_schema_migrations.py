@@ -17,6 +17,13 @@ def test_identity_rbac_audit_tables_exist(db_engine: Engine) -> None:
         "sessions",
         "developer_accounts",
         "audit_events",
+        "employee_profiles",
+        "documents",
+        "emails",
+        "projects",
+        "tasks",
+        "tickets",
+        "access_requests",
     }
     assert expected_tables.issubset(tables)
 
@@ -56,3 +63,20 @@ def test_audit_events_has_section_12_2_fields(db_engine: Engine) -> None:
         "metadata",
     }
     assert required_columns.issubset(columns)
+
+
+def test_business_tables_have_is_seeded_and_ownership_columns(db_engine: Engine) -> None:
+    inspector = inspect(db_engine)
+    required_by_table = {
+        "users": {"is_seeded"},
+        "employee_profiles": {"user_id", "department_id", "manager_id", "employee_code", "is_seeded"},
+        "documents": {"slug", "visibility", "department_id", "owner_user_id", "is_seeded"},
+        "emails": {"thread_id", "sender_user_id", "recipient_user_id", "status", "is_seeded"},
+        "projects": {"code", "department_id", "owner_user_id", "status", "is_seeded"},
+        "tasks": {"project_id", "department_id", "creator_user_id", "assignee_user_id", "status", "is_seeded"},
+        "tickets": {"ticket_number", "requester_user_id", "assignee_user_id", "department_id", "status", "is_seeded"},
+        "access_requests": {"request_number", "requester_user_id", "approver_user_id", "status", "is_seeded"},
+    }
+    for table_name, expected_cols in required_by_table.items():
+        cols = {col["name"] for col in inspector.get_columns(table_name)}
+        assert expected_cols.issubset(cols), f"Missing columns in {table_name}: {expected_cols - cols}"

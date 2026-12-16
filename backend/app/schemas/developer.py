@@ -118,3 +118,19 @@ class DeveloperConsoleOverviewResponse(BaseModel):
     user_counts: DeveloperUserCounts
     active_testing_sessions: int
     recent_audit_count: int
+
+
+class DeveloperEnvironmentResetRequest(BaseModel):
+    """Explicit confirmation payload for destructive environment reset."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool = False
+
+
+class DeveloperEnvironmentResetResponse(BaseModel):
+    """Result summary returned after a Developer-triggered environment reset."""
+
+    status: str
+    cleared_counts: dict[str, int]
+    seeded_counts: dict[str, int]

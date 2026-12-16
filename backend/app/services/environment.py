@@ -1,0 +1,103 @@
+import uuid
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session
+
+from app.db.models import (
+    AccessRequest,
+    Document,
+    Email,
+    EmployeeProfile,
+    Project,
+    SessionRecord,
+    Task,
+    Ticket,
+    User,
+)
+from app.db.seed import seed_baseline_data
+from app.services.audit import record_audit_event
+
+
+def reset_environment(
+    db: Session,
+    *,
+    actor_type: str,
+    actor_id: str,
+    session_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
+) -> dict[str, dict[str, int]]:
+    """Restore canonical Acme Technologies seed data while preserving admins, developer accounts, and audit logs."""
+    # Clear user sessions (preserve DEVELOPER sessions)
+    cleared_user_sessions = db.execute(
+        delete(SessionRecord).where(SessionRecord.principal_type == "USER")
+    ).rowcount or 0
+
+    # Clear business domain tables in FK-safe order so both test-created and mutated seeded rows are reset
+    cleared_access_requests = db.execute(delete(AccessRequest)).rowcount or 0
+    cleared_tickets = db.execute(delete(Ticket)).rowcount or 0
+    cleared_tasks = db.execute(delete(Task)).rowcount or 0
+    cleared_projects = db.execute(delete(Project)).rowcount or 0
+    cleared_emails = db.execute(delete(Email)).rowcount or 0
+    cleared_documents = db.execute(delete(Document)).rowcount or 0
+    cleared_profiles = db.execute(delete(EmployeeProfile)).rowcount or 0
+
+    # Clear test-created non-seeded, non-bootstrap business users
+    cleared_test_users = (
+        db.execute(
+            delete(User).where(
+                User.is_seeded.is_(False),
+                User.is_bootstrap_admin.is_(False),
+            )
+        ).rowcount
+        or 0
+    )
+
+    db.flush()
+
+    # Restore canonical Acme Technologies baseline
+    seed_baseline_data(db)
+
+    seeded_counts = {
+        "employees": db.scalar(select(func.count()).select_from(EmployeeProfile)) or 0,
+        "documents": db.scalar(select(func.count()).select_from(Document)) or 0,
+        "emails": db.scalar(select(func.count()).select_from(Email)) or 0,
+        "projects": db.scalar(select(func.count()).select_from(Project)) or 0,
+        "tasks": db.scalar(select(func.count()).select_from(Task)) or 0,
+        "tickets": db.scalar(select(func.count()).select_from(Ticket)) or 0,
+        "access_requests": db.scalar(select(func.count()).select_from(AccessRequest)) or 0,
+    }
+    cleared_counts = {
+        "user_sessions": cleared_user_sessions,
+        "test_users": cleared_test_users,
+        "employee_profiles": cleared_profiles,
+        "documents": cleared_documents,
+        "emails": cleared_emails,
+        "projects": cleared_projects,
+        "tasks": cleared_tasks,
+        "tickets": cleared_tickets,
+        "access_requests": cleared_access_requests,
+    }
+
+    record_audit_event(
+        db,
+        event_type="environment.reset",
+        actor_type=actor_type,
+        actor_id=actor_id,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        resource_type="environment",
+        resource_id="acme_technologies",
+        action="reset_environment",
+        outcome="success",
+        authorization_decision="allow",
+        metadata={
+            "cleared_counts": cleared_counts,
+            "seeded_counts": seeded_counts,
+        },
+    )
+    db.flush()
+
+    return {
+        "cleared_counts": cleared_counts,
+        "seeded_counts": seeded_counts,
+    }

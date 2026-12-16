@@ -11,6 +11,7 @@ from app.services.bootstrap import (
     bootstrap_developer,
     bootstrap_super_admin,
 )
+from app.services.environment import reset_environment
 
 
 def _run_with_session(ctx: click.Context, action: Callable[[Session], str]) -> None:
@@ -41,11 +42,29 @@ def cli(ctx: click.Context) -> None:
 @cli.command("seed")
 @click.pass_context
 def seed_command(ctx: click.Context) -> None:
-    """Seed Acme Technologies departments, business roles, and permissions."""
+    """Seed Acme Technologies departments, business roles, permissions, and baseline data."""
 
     def _run(db: Session) -> str:
         seed_baseline_data(db)
-        return "Seeded baseline departments, roles, and permissions."
+        return "Seeded Acme Technologies baseline data."
+
+    _run_with_session(ctx, _run)
+
+
+@cli.command("reset")
+@click.pass_context
+def reset_command(ctx: click.Context) -> None:
+    """Reset the Acme Technologies environment to the canonical seeded baseline."""
+
+    def _run(db: Session) -> str:
+        summary = reset_environment(db, actor_type="system", actor_id="cli")
+        counts = summary["seeded_counts"]
+        return (
+            f"Environment reset complete: {counts['employees']} employees, "
+            f"{counts['documents']} documents, {counts['emails']} emails, "
+            f"{counts['projects']} projects, {counts['tasks']} tasks, "
+            f"{counts['tickets']} tickets, {counts['access_requests']} access requests."
+        )
 
     _run_with_session(ctx, _run)
 

@@ -106,6 +106,7 @@ class User(Base):
         UUID(as_uuid=True), ForeignKey("departments.id", ondelete="SET NULL"), nullable=True
     )
     is_bootstrap_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_seeded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, server_default=func.now()
     )

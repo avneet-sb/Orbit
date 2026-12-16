@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.db.acme_seed import TESTER_PERSONA_PASSWORD, seed_acme_business_data
 from app.db.models import Department, Permission, Role, RolePermission
 
 
@@ -144,6 +145,7 @@ def seed_baseline_data(db: Session) -> None:
             existing_perms[perm.code] = p
 
     db.flush()
+    seed_acme_business_data(db)
 
     existing_mappings = {
         (rp.role_id, rp.permission_id)
@@ -158,3 +160,4 @@ def seed_baseline_data(db: Session) -> None:
                 existing_mappings.add((role.id, perm.id))
 
     db.flush()
+    seed_acme_business_data(db)

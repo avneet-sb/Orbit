@@ -15,6 +15,8 @@ from app.schemas.developer import (
     DeveloperAuditEventsResponse,
     DeveloperAuthSessionResponse,
     DeveloperConsoleOverviewResponse,
+    DeveloperEnvironmentResetRequest,
+    DeveloperEnvironmentResetResponse,
     DeveloperIdentityResponse,
     DeveloperLoginRequest,
     DeveloperTesterOverviewResponse,
@@ -28,6 +30,7 @@ from app.services.developer import (
     logout_developer_session,
     record_console_inspection,
 )
+from app.services.environment import reset_environment
 
 router = APIRouter(prefix="/api/developer", tags=["developer"])
 
@@ -199,3 +202,32 @@ def developer_users(
         correlation_id=_get_correlation_id(request),
     )
     return result
+
+
+@router.post("/environment/reset", response_model=DeveloperEnvironmentResetResponse)
+def developer_reset_environment(
+    payload: DeveloperEnvironmentResetRequest,
+    request: Request,
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperEnvironmentResetResponse:
+    """Restore the canonical Acme Technologies baseline dataset after explicit confirmation."""
+    if not payload.confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Explicit confirmation (confirm=true) is required to reset the environment.",
+        )
+
+    summary = reset_environment(
+        db,
+        actor_type="developer",
+        actor_id=str(ctx.developer.id),
+        session_id=ctx.session.id,
+        correlation_id=_get_correlation_id(request),
+    )
+    db.commit()
+    return DeveloperEnvironmentResetResponse(
+        status="reset_complete",
+        cleared_counts=summary["cleared_counts"],
+        seeded_counts=summary["seeded_counts"],
+    )

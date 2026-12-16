@@ -418,3 +418,18 @@ export function fetchDeveloperUsers(): Promise<DeveloperTesterOverviewResponse> 
     method: "GET",
   });
 }
+
+export interface DeveloperEnvironmentResetResponse {
+  status: string;
+  cleared_counts: Record<string, number>;
+  seeded_counts: Record<string, number>;
+}
+
+export function resetDeveloperEnvironment(
+  confirm: boolean,
+): Promise<DeveloperEnvironmentResetResponse> {
+  return requestJson<DeveloperEnvironmentResetResponse>("/api/developer/environment/reset", {
+    method: "POST",
+    body: JSON.stringify({ confirm }),
+  });
+}
