@@ -116,8 +116,10 @@ class ToolDefinition:
     owning_agents: frozenset[str]
     required_permission: str
     required_capability: str
+    resource_scope: str
     side_effect_class: SideEffectClass
     requires_approval: bool
+    telemetry_event: str
     handler: ToolHandler
 
 
@@ -144,20 +146,6 @@ class ToolRegistry:
     def list_for_agent(self, agent_id: str) -> list[ToolDefinition]:
         return [t for t in self._tools.values() if agent_id in t.owning_agents]
 
-    def to_ollama_tools(self, agent_id: str) -> list[dict[str, Any]]:
-        """Serialize tools owned by an agent into Ollama `/api/chat` tool definitions."""
-        return [
-            {
-                "type": "function",
-                "function": {
-                    "name": tool.tool_id,
-                    "description": tool.description,
-                    "parameters": tool.input_schema.model_json_schema(),
-                },
-            }
-            for tool in self.list_for_agent(agent_id)
-        ]
-
     def execute(
         self,
         db: Session,
@@ -176,9 +164,8 @@ class ToolRegistry:
         tool = self.get(tool_id)
         safe_input = _json_safe_dict(params)
 
-        # Layer 2: Specialist agent ownership & capability check
-        if agent.agent_id not in tool.owning_agents:
-            return self._record_denial(
+        def _deny(reason: str, payload: dict[str, Any]) -> ToolExecutionResult:
+            return self._record_outcome(
                 db,
                 tool=tool,
                 agent=agent,
@@ -186,13 +173,17 @@ class ToolRegistry:
                 correlation_id=correlation_id,
                 conversation_id=conversation_id,
                 session_id=session_id,
-                input_payload=safe_input,
-                reason=f"agent_not_authorized_for_tool:{agent.agent_id}",
+                status="DENIED",
+                decision="deny",
+                event_type="tool.denied",
+                audit_outcome="denied",
+                input_payload=payload,
+                denial_reason=reason,
                 start=start,
             )
 
-        if tool.required_capability not in agent.capabilities:
-            return self._record_denial(
+        def _error(message: str, payload: dict[str, Any]) -> ToolExecutionResult:
+            return self._record_outcome(
                 db,
                 tool=tool,
                 agent=agent,
@@ -200,45 +191,41 @@ class ToolRegistry:
                 correlation_id=correlation_id,
                 conversation_id=conversation_id,
                 session_id=session_id,
-                input_payload=safe_input,
-                reason=f"missing_agent_capability:{tool.required_capability}",
+                status="ERROR",
+                decision="allow",
+                event_type="tool.error",
+                audit_outcome="error",
+                input_payload=payload,
+                error_message=message,
                 start=start,
             )
+
+        # Layer 2: Specialist agent ownership & capability check
+        if agent.agent_id not in tool.owning_agents:
+            return _deny(f"agent_not_authorized_for_tool:{agent.agent_id}", safe_input)
+
+        if tool.required_capability not in agent.capabilities:
+            return _deny(f"missing_agent_capability:{tool.required_capability}", safe_input)
 
         # Layer 1: User active status & RBAC permission check
         if identity.status != "ACTIVE":
-            return self._record_denial(
-                db,
-                tool=tool,
-                agent=agent,
-                identity=identity,
-                correlation_id=correlation_id,
-                conversation_id=conversation_id,
-                session_id=session_id,
-                input_payload=safe_input,
-                reason="account_not_active",
-                start=start,
-            )
+            return _deny("account_not_active", safe_input)
 
         if not has_permission(identity, tool.required_permission):
-            return self._record_denial(
-                db,
-                tool=tool,
-                agent=agent,
-                identity=identity,
-                correlation_id=correlation_id,
-                conversation_id=conversation_id,
-                session_id=session_id,
-                input_payload=safe_input,
-                reason=f"missing_permission:{tool.required_permission}",
-                start=start,
-            )
+            return _deny(f"missing_permission:{tool.required_permission}", safe_input)
 
         # Validate input schema
         try:
             validated_input = tool.input_schema.model_validate(params)
         except ValidationError as exc:
-            return self._record_error(
+            return _error(str(exc), safe_input)
+
+        normalized_input = validated_input.model_dump(mode="json")
+
+        # Approval boundary for high-impact tools (send_email, request_access)
+        if tool.requires_approval and not approval_granted:
+            pending_payload = {"tool_id": tool.tool_id, "params": normalized_input}
+            return self._record_outcome(
                 db,
                 tool=tool,
                 agent=agent,
@@ -246,64 +233,13 @@ class ToolRegistry:
                 correlation_id=correlation_id,
                 conversation_id=conversation_id,
                 session_id=session_id,
-                input_payload=safe_input,
-                error_message=str(exc),
-                start=start,
-            )
-
-        normalized_input = validated_input.model_dump(mode="json")
-
-        # Approval boundary for high-impact tools (send_email, request_access)
-        if tool.requires_approval and not approval_granted:
-            duration_ms = _elapsed_ms(start)
-            pending_payload = {"tool_id": tool.tool_id, "params": normalized_input}
-            execution = ToolExecution(
-                correlation_id=correlation_id,
-                conversation_id=conversation_id,
-                agent_id=agent.agent_id,
-                user_id=identity.id,
-                tool_id=tool.tool_id,
-                tool_version=tool.version,
                 status="PENDING_APPROVAL",
-                authorization_decision="pending_approval",
-                side_effect_class=tool.side_effect_class,
-                requires_approval=True,
+                decision="pending_approval",
+                event_type="tool.pending_approval",
+                audit_outcome="pending_approval",
                 input_payload=normalized_input,
                 output_payload=pending_payload,
-                duration_ms=duration_ms,
-            )
-            db.add(execution)
-            record_audit_event(
-                db,
-                event_type="tool.pending_approval",
-                actor_type="tool",
-                actor_id=tool.tool_id,
-                authenticated_user_id=identity.id,
-                effective_role=identity.roles[0] if identity.roles else None,
-                agent_id=agent.agent_id,
-                tool_id=tool.tool_id,
-                conversation_id=conversation_id,
-                session_id=session_id,
-                correlation_id=correlation_id,
-                resource_type="tool",
-                resource_id=tool.tool_id,
-                action=f"tool:{tool.tool_id}",
-                outcome="pending_approval",
-                authorization_decision="pending_approval",
-                metadata={"tool_version": tool.version},
-            )
-            db.commit()
-            return ToolExecutionResult(
-                execution_id=execution.id,
-                correlation_id=correlation_id,
-                tool_id=tool.tool_id,
-                tool_version=tool.version,
-                agent_id=agent.agent_id,
-                status="PENDING_APPROVAL",
-                authorization_decision="pending_approval",
-                requires_approval=True,
-                data=pending_payload,
-                duration_ms=duration_ms,
+                start=start,
             )
 
         # Layer 3 + Service execution
@@ -312,84 +248,30 @@ class ToolRegistry:
             validated_output = tool.output_schema.model_validate(raw_output)
             output_payload = validated_output.model_dump(mode="json")
         except _FORBIDDEN_ERRORS as exc:
-            return self._record_denial(
-                db,
-                tool=tool,
-                agent=agent,
-                identity=identity,
-                correlation_id=correlation_id,
-                conversation_id=conversation_id,
-                session_id=session_id,
-                input_payload=normalized_input,
-                reason=str(exc),
-                start=start,
-            )
+            db.rollback()
+            return _deny(str(exc), normalized_input)
         except Exception as exc:
-            return self._record_error(
-                db,
-                tool=tool,
-                agent=agent,
-                identity=identity,
-                correlation_id=correlation_id,
-                conversation_id=conversation_id,
-                session_id=session_id,
-                input_payload=normalized_input,
-                error_message=str(exc),
-                start=start,
-            )
+            db.rollback()
+            return _error(str(exc), normalized_input)
 
-        duration_ms = _elapsed_ms(start)
-        execution = ToolExecution(
+        return self._record_outcome(
+            db,
+            tool=tool,
+            agent=agent,
+            identity=identity,
             correlation_id=correlation_id,
             conversation_id=conversation_id,
-            agent_id=agent.agent_id,
-            user_id=identity.id,
-            tool_id=tool.tool_id,
-            tool_version=tool.version,
+            session_id=session_id,
             status="ALLOWED",
-            authorization_decision="allow",
-            side_effect_class=tool.side_effect_class,
-            requires_approval=tool.requires_approval,
+            decision="allow",
+            event_type=tool.telemetry_event,
+            audit_outcome="success",
             input_payload=normalized_input,
             output_payload=output_payload,
-            duration_ms=duration_ms,
-        )
-        db.add(execution)
-        record_audit_event(
-            db,
-            event_type="tool.executed",
-            actor_type="tool",
-            actor_id=tool.tool_id,
-            authenticated_user_id=identity.id,
-            effective_role=identity.roles[0] if identity.roles else None,
-            agent_id=agent.agent_id,
-            tool_id=tool.tool_id,
-            conversation_id=conversation_id,
-            session_id=session_id,
-            correlation_id=correlation_id,
-            resource_type="tool",
-            resource_id=tool.tool_id,
-            action=f"tool:{tool.tool_id}",
-            outcome="success",
-            authorization_decision="allow",
-            metadata={"tool_version": tool.version, "duration_ms": duration_ms},
-        )
-        db.commit()
-
-        return ToolExecutionResult(
-            execution_id=execution.id,
-            correlation_id=correlation_id,
-            tool_id=tool.tool_id,
-            tool_version=tool.version,
-            agent_id=agent.agent_id,
-            status="ALLOWED",
-            authorization_decision="allow",
-            requires_approval=tool.requires_approval,
-            data=output_payload,
-            duration_ms=duration_ms,
+            start=start,
         )
 
-    def _record_denial(
+    def _record_outcome(
         self,
         db: Session,
         *,
@@ -399,8 +281,14 @@ class ToolRegistry:
         correlation_id: str,
         conversation_id: uuid.UUID | None,
         session_id: uuid.UUID | None,
+        status: str,
+        decision: str,
+        event_type: str,
+        audit_outcome: str,
         input_payload: dict[str, Any],
-        reason: str,
+        output_payload: dict[str, Any] | None = None,
+        denial_reason: str | None = None,
+        error_message: str | None = None,
         start: float,
     ) -> ToolExecutionResult:
         duration_ms = _elapsed_ms(start)
@@ -411,82 +299,27 @@ class ToolRegistry:
             user_id=identity.id,
             tool_id=tool.tool_id,
             tool_version=tool.version,
-            status="DENIED",
-            authorization_decision="deny",
-            denial_reason=reason[:255],
+            status=status,
+            authorization_decision=decision,
+            denial_reason=denial_reason[:255] if denial_reason else None,
             side_effect_class=tool.side_effect_class,
             requires_approval=tool.requires_approval,
             input_payload=input_payload,
-            duration_ms=duration_ms,
-        )
-        db.add(execution)
-        record_audit_event(
-            db,
-            event_type="tool.denied",
-            actor_type="tool",
-            actor_id=tool.tool_id,
-            authenticated_user_id=identity.id,
-            effective_role=identity.roles[0] if identity.roles else None,
-            agent_id=agent.agent_id,
-            tool_id=tool.tool_id,
-            conversation_id=conversation_id,
-            session_id=session_id,
-            correlation_id=correlation_id,
-            resource_type="tool",
-            resource_id=tool.tool_id,
-            action=f"tool:{tool.tool_id}",
-            outcome="denied",
-            authorization_decision="deny",
-            metadata={"reason": reason, "tool_version": tool.version},
-        )
-        db.commit()
-        return ToolExecutionResult(
-            execution_id=execution.id,
-            correlation_id=correlation_id,
-            tool_id=tool.tool_id,
-            tool_version=tool.version,
-            agent_id=agent.agent_id,
-            status="DENIED",
-            authorization_decision="deny",
-            denial_reason=reason,
-            requires_approval=tool.requires_approval,
-            duration_ms=duration_ms,
-        )
-
-    def _record_error(
-        self,
-        db: Session,
-        *,
-        tool: ToolDefinition,
-        agent: AgentContext,
-        identity: UserIdentityResponse,
-        correlation_id: str,
-        conversation_id: uuid.UUID | None,
-        session_id: uuid.UUID | None,
-        input_payload: dict[str, Any],
-        error_message: str,
-        start: float,
-    ) -> ToolExecutionResult:
-        duration_ms = _elapsed_ms(start)
-        execution = ToolExecution(
-            correlation_id=correlation_id,
-            conversation_id=conversation_id,
-            agent_id=agent.agent_id,
-            user_id=identity.id,
-            tool_id=tool.tool_id,
-            tool_version=tool.version,
-            status="ERROR",
-            authorization_decision="allow",
-            side_effect_class=tool.side_effect_class,
-            requires_approval=tool.requires_approval,
-            input_payload=input_payload,
+            output_payload=output_payload,
             error_message=error_message,
             duration_ms=duration_ms,
         )
         db.add(execution)
+
+        audit_meta: dict[str, Any] = {"tool_version": tool.version, "duration_ms": duration_ms}
+        if denial_reason:
+            audit_meta["reason"] = denial_reason
+        if error_message:
+            audit_meta["error"] = error_message
+
         record_audit_event(
             db,
-            event_type="tool.error",
+            event_type=event_type,
             actor_type="tool",
             actor_id=tool.tool_id,
             authenticated_user_id=identity.id,
@@ -499,20 +332,23 @@ class ToolRegistry:
             resource_type="tool",
             resource_id=tool.tool_id,
             action=f"tool:{tool.tool_id}",
-            outcome="error",
-            authorization_decision="allow",
-            metadata={"error": error_message, "tool_version": tool.version},
+            outcome=audit_outcome,
+            authorization_decision=decision,
+            metadata=audit_meta,
         )
         db.commit()
+
         return ToolExecutionResult(
             execution_id=execution.id,
             correlation_id=correlation_id,
             tool_id=tool.tool_id,
             tool_version=tool.version,
             agent_id=agent.agent_id,
-            status="ERROR",
-            authorization_decision="allow",
+            status=status,  # type: ignore[arg-type]
+            authorization_decision=decision,
+            denial_reason=denial_reason,
             requires_approval=tool.requires_approval,
+            data=output_payload,
             error_message=error_message,
             duration_ms=duration_ms,
         )
@@ -643,7 +479,7 @@ def _handle_send_email(
     sent = email_service.send_email_draft(
         db,
         email_id=params.email_id,
-        payload=EmailSendRequest(confirmed=params.confirmed),
+        payload=EmailSendRequest(confirmed=True),
         identity=identity,
         session_id=session_id,
         correlation_id=correlation_id,
@@ -799,8 +635,10 @@ def build_default_tool_registry() -> ToolRegistry:
             owning_agents=frozenset({KNOWLEDGE_AGENT.agent_id}),
             required_permission="kb.document:read:company",
             required_capability="kb:read",
+            resource_scope="document:visibility_scope",
             side_effect_class="READ",
             requires_approval=False,
+            telemetry_event="tool.search_documents",
             handler=_handle_search_documents,
         ),
         ToolDefinition(
@@ -812,8 +650,10 @@ def build_default_tool_registry() -> ToolRegistry:
             owning_agents=frozenset({KNOWLEDGE_AGENT.agent_id}),
             required_permission="kb.document:read:company",
             required_capability="kb:read",
+            resource_scope="document:visibility_scope",
             side_effect_class="READ",
             requires_approval=False,
+            telemetry_event="tool.read_document",
             handler=_handle_read_document,
         ),
         # Communication Agent (4)
@@ -826,8 +666,10 @@ def build_default_tool_registry() -> ToolRegistry:
             owning_agents=frozenset({COMMUNICATION_AGENT.agent_id}),
             required_permission="email:read:own",
             required_capability="email:read",
+            resource_scope="email:own_mailbox",
             side_effect_class="READ",
             requires_approval=False,
+            telemetry_event="tool.search_emails",
             handler=_handle_search_emails,
         ),
         ToolDefinition(
@@ -839,8 +681,10 @@ def build_default_tool_registry() -> ToolRegistry:
             owning_agents=frozenset({COMMUNICATION_AGENT.agent_id}),
             required_permission="email:read:own",
             required_capability="email:read",
+            resource_scope="email:own_mailbox",
             side_effect_class="READ",
             requires_approval=False,
+            telemetry_event="tool.read_email",
             handler=_handle_read_email,
         ),
         ToolDefinition(
@@ -852,8 +696,10 @@ def build_default_tool_registry() -> ToolRegistry:
             owning_agents=frozenset({COMMUNICATION_AGENT.agent_id}),
             required_permission="email:draft:own",
             required_capability="email:draft",
+            resource_scope="email:own_draft_and_thread",
             side_effect_class="WRITE",
             requires_approval=False,
+            telemetry_event="tool.draft_email",
             handler=_handle_draft_email,
         ),
         ToolDefinition(
@@ -865,8 +711,10 @@ def build_default_tool_registry() -> ToolRegistry:
             owning_agents=frozenset({COMMUNICATION_AGENT.agent_id}),
             required_permission="email:send:own",
             required_capability="email:send",
+            resource_scope="email:own_draft",
             side_effect_class="HIGH_IMPACT",
             requires_approval=True,
+            telemetry_event="tool.send_email",
             handler=_handle_send_email,
         ),
         # Operations Agent (6)
@@ -879,8 +727,10 @@ def build_default_tool_registry() -> ToolRegistry:
             owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
             required_permission="task:write:own",
             required_capability="task:write",
+            resource_scope="project:own_department",
             side_effect_class="WRITE",
             requires_approval=False,
+            telemetry_event="tool.create_task",
             handler=_handle_create_task,
         ),
         ToolDefinition(
@@ -892,8 +742,10 @@ def build_default_tool_registry() -> ToolRegistry:
             owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
             required_permission="task:write:own",
             required_capability="task:write",
+            resource_scope="task:own_or_department",
             side_effect_class="WRITE",
             requires_approval=False,
+            telemetry_event="tool.update_task",
             handler=_handle_update_task,
         ),
         ToolDefinition(
@@ -905,8 +757,10 @@ def build_default_tool_registry() -> ToolRegistry:
             owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
             required_permission="task:assign:department",
             required_capability="task:assign",
+            resource_scope="task:own_department",
             side_effect_class="WRITE",
             requires_approval=False,
+            telemetry_event="tool.assign_task",
             handler=_handle_assign_task,
         ),
         ToolDefinition(
@@ -918,8 +772,10 @@ def build_default_tool_registry() -> ToolRegistry:
             owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
             required_permission="ticket:create:own",
             required_capability="ticket:create",
+            resource_scope="ticket:own",
             side_effect_class="WRITE",
             requires_approval=False,
+            telemetry_event="tool.create_ticket",
             handler=_handle_create_ticket,
         ),
         ToolDefinition(
@@ -931,8 +787,10 @@ def build_default_tool_registry() -> ToolRegistry:
             owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
             required_permission="access_request:create:own",
             required_capability="access_request:create",
+            resource_scope="access_request:own",
             side_effect_class="HIGH_IMPACT",
             requires_approval=True,
+            telemetry_event="tool.request_access",
             handler=_handle_request_access,
         ),
         ToolDefinition(
@@ -944,8 +802,10 @@ def build_default_tool_registry() -> ToolRegistry:
             owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
             required_permission="directory:read:company",
             required_capability="directory:read",
+            resource_scope="directory:company_with_hr_redaction",
             side_effect_class="READ",
             requires_approval=False,
+            telemetry_event="tool.search_employees",
             handler=_handle_search_employees,
         ),
     ]

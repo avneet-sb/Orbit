@@ -118,7 +118,6 @@ class SendEmailInput(BaseModel):
     """Input schema for send_email."""
 
     email_id: uuid.UUID
-    confirmed: bool = True
 
 
 class SendEmailOutput(BaseModel):

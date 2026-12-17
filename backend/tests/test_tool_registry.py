@@ -85,12 +85,63 @@ def test_registry_contains_exact_12_approved_tools_with_metadata() -> None:
         assert tool.description
         assert tool.required_permission
         assert tool.required_capability
+        assert tool.resource_scope
+        assert tool.telemetry_event
         assert tool.side_effect_class in {"READ", "WRITE", "HIGH_IMPACT"}
         assert tool.input_schema is not None
         assert tool.output_schema is not None
 
     with pytest.raises(ToolNotFoundError):
         registry.get("nonexistent_tool")
+
+
+def test_cross_agent_denial_for_all_12_tools(db_session: Session) -> None:
+    registry = get_tool_registry()
+    maya = _identity_for(db_session, "maya.patel@acme.test")
+    corr_id = f"corr-{uuid.uuid4()}"
+
+    all_agents = (KNOWLEDGE_AGENT, COMMUNICATION_AGENT, OPERATIONS_AGENT)
+    for tool in registry.list_all():
+        wrong_agents = [a for a in all_agents if a.agent_id not in tool.owning_agents]
+        assert wrong_agents
+        for wrong_agent in wrong_agents:
+            res = registry.execute(
+                db_session,
+                tool_id=tool.tool_id,
+                agent=wrong_agent,
+                identity=maya,
+                params={},
+                correlation_id=corr_id,
+            )
+            assert res.status == "DENIED"
+            assert res.authorization_decision == "deny"
+            assert res.denial_reason == f"agent_not_authorized_for_tool:{wrong_agent.agent_id}"
+
+
+def test_missing_user_permission_denial_for_all_12_tools(db_session: Session) -> None:
+    registry = get_tool_registry()
+    maya = _identity_for(db_session, "maya.patel@acme.test")
+    corr_id = f"corr-{uuid.uuid4()}"
+    agent_map = {
+        KNOWLEDGE_AGENT.agent_id: KNOWLEDGE_AGENT,
+        COMMUNICATION_AGENT.agent_id: COMMUNICATION_AGENT,
+        OPERATIONS_AGENT.agent_id: OPERATIONS_AGENT,
+    }
+
+    no_perms_maya = maya.model_copy(update={"permissions": []})
+    for tool in registry.list_all():
+        owning_agent = agent_map[next(iter(tool.owning_agents))]
+        res = registry.execute(
+            db_session,
+            tool_id=tool.tool_id,
+            agent=owning_agent,
+            identity=no_perms_maya,
+            params={},
+            correlation_id=corr_id,
+        )
+        assert res.status == "DENIED"
+        assert res.authorization_decision == "deny"
+        assert res.denial_reason == f"missing_permission:{tool.required_permission}"
 
 
 def test_cross_agent_and_capability_denial_recorded(db_session: Session) -> None:
@@ -182,19 +233,21 @@ def test_knowledge_tools_enforce_document_visibility_scope(db_session: Session) 
     hr_doc = db_session.scalar(select(Document).where(Document.visibility == "HR_RESTRICTED").limit(1))
     assert company_doc is not None and hr_doc is not None
 
-    # search_documents succeeds for Employee
+    # search_documents succeeds for Employee and excludes HR_RESTRICTED docs
     search_res = registry.execute(
         db_session,
         tool_id="search_documents",
         agent=KNOWLEDGE_AGENT,
         identity=maya,
-        params={"query": company_doc.title, "limit": 5},
+        params={"query": hr_doc.title, "limit": 5},
         correlation_id=corr_id,
     )
     assert search_res.status == "ALLOWED"
     assert search_res.data is not None
+    returned_doc_ids = {hit["document_id"] for hit in search_res.data["hits"]}
+    assert str(hr_doc.id) not in returned_doc_ids
 
-    # read_document succeeds for COMPANY doc, denied for HR_ONLY doc
+    # read_document succeeds for COMPANY doc, denied for HR_RESTRICTED doc
     read_ok = registry.execute(
         db_session,
         tool_id="read_document",
@@ -217,7 +270,7 @@ def test_knowledge_tools_enforce_document_visibility_scope(db_session: Session) 
     )
     assert read_denied.status == "DENIED"
 
-    # HR Admin can read HR_ONLY doc
+    # HR Admin can read HR_RESTRICTED doc
     read_hr_ok = registry.execute(
         db_session,
         tool_id="read_document",
@@ -301,7 +354,7 @@ def test_communication_tools_and_send_email_approval_gate(db_session: Session) -
         tool_id="send_email",
         agent=COMMUNICATION_AGENT,
         identity=maya,
-        params={"email_id": draft_id, "confirmed": True},
+        params={"email_id": draft_id},
         correlation_id=corr_id,
     )
     assert pending_res.status == "PENDING_APPROVAL"
@@ -309,13 +362,25 @@ def test_communication_tools_and_send_email_approval_gate(db_session: Session) -
     db_draft = db_session.scalar(select(Email).where(Email.id == uuid.UUID(draft_id)))
     assert db_draft is not None and db_draft.status == "DRAFT"
 
+    # send_email on another user's email is DENIED even when approval_granted=True
+    cross_send = registry.execute(
+        db_session,
+        tool_id="send_email",
+        agent=COMMUNICATION_AGENT,
+        identity=maya,
+        params={"email_id": str(other_email.id)},
+        correlation_id=corr_id,
+        approval_granted=True,
+    )
+    assert cross_send.status == "DENIED"
+
     # send_email with approval_granted=True transitions draft to SENT
     sent_res = registry.execute(
         db_session,
         tool_id="send_email",
         agent=COMMUNICATION_AGENT,
         identity=maya,
-        params={"email_id": draft_id, "confirmed": True},
+        params={"email_id": draft_id},
         correlation_id=corr_id,
         approval_granted=True,
     )
