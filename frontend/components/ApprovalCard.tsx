@@ -16,15 +16,15 @@ function getStatusBadgeStyle(status: ApprovalStatus): {
 } {
   switch (status) {
     case "EXECUTED":
-      return { bg: "#e8f5ef", color: "var(--color-semantic-success)" };
+      return { bg: "var(--color-semantic-success-bg)", color: "var(--color-semantic-success)" };
     case "REJECTED":
     case "FAILED":
-      return { bg: "#fcebef", color: "var(--color-semantic-error)" };
+      return { bg: "var(--color-semantic-error-bg)", color: "var(--color-semantic-error)" };
     case "EXPIRED":
       return { bg: "var(--color-surface-strong)", color: "var(--color-muted)" };
     case "PENDING":
     default:
-      return { bg: "#fff3ec", color: "var(--color-primary)" };
+      return { bg: "var(--color-primary-tint)", color: "var(--color-primary)" };
   }
 }
 
@@ -202,7 +202,8 @@ export function ApprovalCard({
           style={{
             fontSize: "13px",
             color: "var(--color-semantic-error)",
-            backgroundColor: "#fcebef",
+            backgroundColor: "var(--color-semantic-error-bg)",
+            border: "1px solid var(--color-semantic-error-border)",
             padding: "8px 12px",
             borderRadius: "var(--rounded-sm)",
           }}
@@ -222,13 +223,13 @@ export function ApprovalCard({
                 placeholder="Optional reason for rejecting..."
                 style={{
                   flex: 1,
-                  height: "36px",
-                  padding: "6px 12px",
+                  height: "44px",
+                  padding: "10px 14px",
                   borderRadius: "var(--rounded-md)",
                   border: "1px solid var(--color-hairline-strong)",
                   backgroundColor: "var(--color-surface-card)",
                   color: "var(--color-ink)",
-                  fontSize: "13px",
+                  fontSize: "14px",
                 }}
               />
             </div>
@@ -244,9 +245,9 @@ export function ApprovalCard({
                 color: "var(--color-on-primary)",
                 border: "none",
                 borderRadius: "var(--rounded-md)",
-                padding: "9px 16px",
-                height: "36px",
-                fontSize: "13px",
+                padding: "10px 18px",
+                height: "40px",
+                fontSize: "14px",
                 fontWeight: 500,
                 cursor: busy !== null ? "not-allowed" : "pointer",
                 opacity: busy !== null ? 0.7 : 1,
@@ -265,9 +266,9 @@ export function ApprovalCard({
                   color: "var(--color-ink)",
                   border: "1px solid var(--color-hairline-strong)",
                   borderRadius: "var(--rounded-md)",
-                  padding: "8px 16px",
-                  height: "36px",
-                  fontSize: "13px",
+                  padding: "9px 17px",
+                  height: "40px",
+                  fontSize: "14px",
                   fontWeight: 500,
                   cursor: busy !== null ? "not-allowed" : "pointer",
                 }}
@@ -285,9 +286,9 @@ export function ApprovalCard({
                     color: "var(--color-semantic-error)",
                     border: "1px solid var(--color-semantic-error)",
                     borderRadius: "var(--rounded-md)",
-                    padding: "8px 16px",
-                    height: "36px",
-                    fontSize: "13px",
+                    padding: "9px 17px",
+                    height: "40px",
+                    fontSize: "14px",
                     fontWeight: 500,
                     cursor: busy !== null ? "not-allowed" : "pointer",
                   }}

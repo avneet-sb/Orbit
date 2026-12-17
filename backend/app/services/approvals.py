@@ -35,6 +35,55 @@ def canonical_params_hash(params: dict[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _effective_role(identity: UserIdentityResponse) -> str | None:
+    return identity.roles[0] if identity.roles else None
+
+
+def _email_content_hash(email_row: Email) -> str:
+    payload = {
+        "recipient_user_id": str(email_row.recipient_user_id),
+        "subject": email_row.subject,
+        "body": email_row.body,
+    }
+    return canonical_params_hash(payload)
+
+
+def _audit_approval_event(
+    db: Session,
+    *,
+    event_type: str,
+    actor_type: str,
+    actor_id: str,
+    approval: Approval,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+    action: str,
+    outcome: str,
+    decision: str,
+    metadata: dict[str, Any] | None = None,
+) -> None:
+    record_audit_event(
+        db,
+        event_type=event_type,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        authenticated_user_id=identity.id,
+        effective_role=_effective_role(identity),
+        agent_id=approval.agent_id,
+        tool_id=approval.tool_id,
+        conversation_id=approval.conversation_id,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        resource_type="approval",
+        resource_id=str(approval.id),
+        action=action,
+        outcome=outcome,
+        authorization_decision=decision,
+        metadata=metadata,
+    )
+
+
 def _as_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
@@ -96,6 +145,7 @@ def _build_material_context(
                             "recipient_name": recipient.full_name if recipient else None,
                             "subject": email_row.subject,
                             "body_preview": email_row.body[:240],
+                            "email_content_hash": _email_content_hash(email_row),
                         }
                     )
             except ValueError:
@@ -245,25 +295,24 @@ def reject_approval(
 ) -> ApprovalResponse:
     """Reject a PENDING single-use Approval owned by the authenticated user."""
     corr_id = correlation_id or str(uuid.uuid4())
-    approval = db.get(Approval, approval_id)
+    approval = db.scalar(
+        select(Approval).where(Approval.id == approval_id).with_for_update()
+    )
     if approval is None:
         raise ApprovalNotFoundError("Approval not found.")
     if approval.user_id != identity.id:
-        record_audit_event(
+        _audit_approval_event(
             db,
             event_type="approval.reject_denied",
             actor_type="user",
             actor_id=str(identity.id),
-            authenticated_user_id=identity.id,
-            effective_role=identity.roles[0] if identity.roles else None,
-            conversation_id=approval.conversation_id,
+            approval=approval,
+            identity=identity,
             session_id=session_id,
             correlation_id=corr_id,
-            resource_type="approval",
-            resource_id=str(approval.id),
             action="reject_approval",
             outcome="denied",
-            authorization_decision="deny",
+            decision="deny",
             metadata={"reason": "ownership_mismatch"},
         )
         db.commit()
@@ -273,43 +322,35 @@ def reject_approval(
         approval.status = "EXPIRED"
         approval.decided_by_user_id = identity.id
         approval.decided_at = utc_now()
-        record_audit_event(
+        _audit_approval_event(
             db,
             event_type="approval.expired",
             actor_type="user",
             actor_id=str(identity.id),
-            authenticated_user_id=identity.id,
-            effective_role=identity.roles[0] if identity.roles else None,
-            tool_id=approval.tool_id,
-            conversation_id=approval.conversation_id,
+            approval=approval,
+            identity=identity,
             session_id=session_id,
             correlation_id=corr_id,
-            resource_type="approval",
-            resource_id=str(approval.id),
             action="reject_approval",
             outcome="expired",
-            authorization_decision="deny",
+            decision="deny",
         )
         db.commit()
         raise ApprovalConflictError("Approval has expired.")
 
     if approval.status != "PENDING":
-        record_audit_event(
+        _audit_approval_event(
             db,
             event_type="approval.replay_blocked",
             actor_type="user",
             actor_id=str(identity.id),
-            authenticated_user_id=identity.id,
-            effective_role=identity.roles[0] if identity.roles else None,
-            tool_id=approval.tool_id,
-            conversation_id=approval.conversation_id,
+            approval=approval,
+            identity=identity,
             session_id=session_id,
             correlation_id=corr_id,
-            resource_type="approval",
-            resource_id=str(approval.id),
             action="reject_approval",
             outcome="denied",
-            authorization_decision="deny",
+            decision="deny",
             metadata={"current_status": approval.status},
         )
         db.commit()
@@ -323,23 +364,18 @@ def reject_approval(
     approval.decided_at = utc_now()
     approval.decision_reason = cleaned_reason or None
 
-    record_audit_event(
+    _audit_approval_event(
         db,
         event_type="approval.rejected",
         actor_type="user",
         actor_id=str(identity.id),
-        authenticated_user_id=identity.id,
-        effective_role=identity.roles[0] if identity.roles else None,
-        agent_id=approval.agent_id,
-        tool_id=approval.tool_id,
-        conversation_id=approval.conversation_id,
+        approval=approval,
+        identity=identity,
         session_id=session_id,
         correlation_id=corr_id,
-        resource_type="approval",
-        resource_id=str(approval.id),
         action="reject_approval",
         outcome="rejected",
-        authorization_decision="deny",
+        decision="deny",
         metadata={"reason": cleaned_reason},
     )
     db.commit()
@@ -359,26 +395,25 @@ def approve_and_execute(
 ) -> ApprovalResponse:
     """Approve a PENDING Approval and execute the bound tool after re-validating all security checks."""
     corr_id = correlation_id or str(uuid.uuid4())
-    approval = db.get(Approval, approval_id)
+    approval = db.scalar(
+        select(Approval).where(Approval.id == approval_id).with_for_update()
+    )
     if approval is None:
         raise ApprovalNotFoundError("Approval not found.")
 
     if approval.user_id != identity.id:
-        record_audit_event(
+        _audit_approval_event(
             db,
             event_type="approval.approve_denied",
             actor_type="user",
             actor_id=str(identity.id),
-            authenticated_user_id=identity.id,
-            effective_role=identity.roles[0] if identity.roles else None,
-            conversation_id=approval.conversation_id,
+            approval=approval,
+            identity=identity,
             session_id=session_id,
             correlation_id=corr_id,
-            resource_type="approval",
-            resource_id=str(approval.id),
             action="approve_approval",
             outcome="denied",
-            authorization_decision="deny",
+            decision="deny",
             metadata={"reason": "ownership_mismatch"},
         )
         db.commit()
@@ -465,6 +500,41 @@ def approve_and_execute(
         raise ApprovalConflictError(
             "Approval parameters do not match the bound canonical hash."
         )
+
+    # Target-resource change invalidation (e.g., draft email modified after approval creation)
+    if approval.tool_id == "send_email":
+        expected_content_hash = (approval.material_params or {}).get("email_content_hash")
+        raw_email_id = (approval.params_json or {}).get("email_id")
+        if expected_content_hash and raw_email_id:
+            try:
+                email_row = db.get(Email, uuid.UUID(str(raw_email_id)))
+            except ValueError:
+                email_row = None
+            if email_row is None or _email_content_hash(email_row) != expected_content_hash:
+                approval.status = "FAILED"
+                approval.decided_by_user_id = identity.id
+                approval.decided_at = utc_now()
+                approval.execution_result = {
+                    "error": "Target email changed after approval was requested; approval invalidated."
+                }
+                _audit_approval_event(
+                    db,
+                    event_type="approval.tamper_detected",
+                    actor_type="user",
+                    actor_id=str(identity.id),
+                    approval=approval,
+                    identity=identity,
+                    session_id=session_id,
+                    correlation_id=corr_id,
+                    action="approve_approval",
+                    outcome="denied",
+                    decision="deny",
+                    metadata={"reason": "target_resource_changed"},
+                )
+                db.commit()
+                raise ApprovalConflictError(
+                    "Target email changed after approval was requested; approval is invalid."
+                )
 
     # Re-check user RBAC & specialist agent capability at execution time
     tool = tool_registry.get(approval.tool_id)

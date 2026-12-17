@@ -9,6 +9,7 @@ from app.schemas.approvals import (
     ApprovalListResponse,
     ApprovalRejectRequest,
     ApprovalResponse,
+    ApprovalStatus,
 )
 from app.services.approvals import (
     approve_and_execute,
@@ -23,7 +24,7 @@ router = APIRouter(prefix="/api/approvals", tags=["approvals"])
 
 @router.get("", response_model=ApprovalListResponse)
 def get_approvals(
-    status_filter: str | None = Query(default=None, alias="status"),
+    status_filter: ApprovalStatus | None = Query(default=None, alias="status"),
     conversation_id: uuid.UUID | None = Query(default=None),
     ctx: AuthenticatedBusinessContext = Depends(get_current_active_user),
     db: Session = Depends(get_db),

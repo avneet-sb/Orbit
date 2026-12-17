@@ -101,9 +101,9 @@ function ApprovalsWorkspace() {
         <div
           role="alert"
           style={{
-            backgroundColor: "#fcebef",
+            backgroundColor: "var(--color-semantic-error-bg)",
             color: "var(--color-semantic-error)",
-            border: "1px solid #f4c6d2",
+            border: "1px solid var(--color-semantic-error-border)",
             borderRadius: "var(--rounded-md)",
             padding: "10px 14px",
             fontSize: "14px",

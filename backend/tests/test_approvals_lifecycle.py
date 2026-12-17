@@ -401,3 +401,53 @@ def test_authorization_recheck_and_cross_user_isolation(
     assert approval is not None
     assert approval.status == "FAILED"
     assert approval.execution_id is None
+
+
+def test_target_resource_change_invalidates_send_email_approval(
+    db_session: Session, client_for_db: TestClient
+) -> None:
+    maya = _identity_for(db_session, "maya.patel@acme.test")
+    marcus = _identity_for(db_session, "marcus.chen@acme.test")
+    registry = get_tool_registry()
+
+    draft = registry.execute(
+        db_session,
+        tool_id="draft_email",
+        agent=COMMUNICATION_AGENT,
+        identity=maya,
+        params={
+            "recipient_user_id": str(marcus.id),
+            "subject": "Original Subject",
+            "body": "Original safe body",
+        },
+        correlation_id="corr-draft-tamper-1",
+    )
+    assert draft.status == "ALLOWED"
+    draft_id = draft.data["draft"]["id"]  # type: ignore[index]
+
+    pending = registry.execute(
+        db_session,
+        tool_id="send_email",
+        agent=COMMUNICATION_AGENT,
+        identity=maya,
+        params={"email_id": draft_id},
+        correlation_id="corr-send-tamper-1",
+    )
+    assert pending.status == "PENDING_APPROVAL"
+    approval_id = pending.data["approval_id"]  # type: ignore[index]
+
+    # Modify the draft email after the approval was created
+    email_row = db_session.get(Email, uuid.UUID(draft_id))
+    assert email_row is not None
+    email_row.body = "Modified body after approval request!"
+    db_session.commit()
+
+    _login(client_for_db, "maya.patel@acme.test")
+    approve_res = client_for_db.post(f"/api/approvals/{approval_id}/approve")
+    assert approve_res.status_code == 409
+
+    db_session.refresh(email_row)
+    assert email_row.status == "DRAFT"
+    approval = db_session.get(Approval, uuid.UUID(approval_id))
+    assert approval is not None
+    assert approval.status == "FAILED"
