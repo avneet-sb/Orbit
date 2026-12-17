@@ -60,53 +60,48 @@ def _extract_json_candidates(text: str) -> list[Any]:
         except json.JSONDecodeError:
             continue
 
-    if not candidates and (stripped.startswith("{") or stripped.startswith("[")):
-        try:
-            candidates.append(json.loads(stripped))
-        except json.JSONDecodeError:
-            pass
+    if not candidates:
+        decoder = json.JSONDecoder()
+        for idx, ch in enumerate(stripped):
+            if ch not in "{[":
+                continue
+            try:
+                parsed, _ = decoder.raw_decode(stripped[idx:])
+                candidates.append(parsed)
+                break
+            except json.JSONDecodeError:
+                continue
 
     return candidates
+
+
+def _to_tool_call(item: Any) -> LLMToolCall | None:
+    if not isinstance(item, dict):
+        return None
+    name = item.get("tool") or item.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    return LLMToolCall(
+        name=name.strip(),
+        arguments=_parse_tool_arguments(item.get("arguments", {})),
+        id=item.get("id"),
+    )
 
 
 def _parse_fallback_tool_calls(content: str) -> list[LLMToolCall]:
     calls: list[LLMToolCall] = []
     for candidate in _extract_json_candidates(content):
-        if isinstance(candidate, dict):
-            if "tool_calls" in candidate and isinstance(candidate["tool_calls"], list):
-                for item in candidate["tool_calls"]:
-                    if isinstance(item, dict):
-                        name = item.get("name") or item.get("tool")
-                        if isinstance(name, str) and name.strip():
-                            calls.append(
-                                LLMToolCall(
-                                    name=name.strip(),
-                                    arguments=_parse_tool_arguments(item.get("arguments", {})),
-                                    id=item.get("id"),
-                                )
-                            )
-            else:
-                name = candidate.get("tool") or candidate.get("name")
-                if isinstance(name, str) and name.strip():
-                    calls.append(
-                        LLMToolCall(
-                            name=name.strip(),
-                            arguments=_parse_tool_arguments(candidate.get("arguments", {})),
-                            id=candidate.get("id"),
-                        )
-                    )
+        if isinstance(candidate, dict) and isinstance(candidate.get("tool_calls"), list):
+            items = candidate["tool_calls"]
         elif isinstance(candidate, list):
-            for item in candidate:
-                if isinstance(item, dict):
-                    name = item.get("tool") or item.get("name")
-                    if isinstance(name, str) and name.strip():
-                        calls.append(
-                            LLMToolCall(
-                                name=name.strip(),
-                                arguments=_parse_tool_arguments(item.get("arguments", {})),
-                                id=item.get("id"),
-                            )
-                        )
+            items = candidate
+        else:
+            items = [candidate]
+
+        for item in items:
+            tc = _to_tool_call(item)
+            if tc is not None:
+                calls.append(tc)
     return calls
 
 

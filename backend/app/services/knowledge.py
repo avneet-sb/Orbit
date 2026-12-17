@@ -1,3 +1,4 @@
+import logging
 import re
 import uuid
 
@@ -18,6 +19,8 @@ from app.schemas.knowledge import (
 )
 from app.services.audit import record_audit_event
 from app.services.ollama import OllamaError, OllamaProvider, get_ollama_provider
+
+logger = logging.getLogger(__name__)
 
 VALID_VISIBILITIES = frozenset(
     {"COMPANY", "DEPARTMENT", "HR_RESTRICTED", "IT_RESTRICTED", "ROLE_RESTRICTED"}
@@ -544,7 +547,8 @@ def ingest_document_chunks(
         if len(candidate_vectors) == len(segments):
             vectors = candidate_vectors
             embedding_model = active_provider.embedding_model
-    except OllamaError:
+    except OllamaError as exc:
+        logger.warning("Skipping embeddings for document %s (Ollama unavailable: %s)", doc.slug, exc)
         vectors = None
         embedding_model = None
 
@@ -608,25 +612,24 @@ def search_knowledge_chunks(
     if not cleaned_query:
         return KnowledgeSearchResult(query=query, retrieval_mode="keyword_fallback", hits=[], fallback_reason="empty_query")
 
+    def _fallback(reason: str) -> KnowledgeSearchResult:
+        logger.info("KB search using keyword_fallback (%s)", reason)
+        return KnowledgeSearchResult(
+            query=cleaned_query,
+            retrieval_mode="keyword_fallback",
+            hits=_keyword_fallback_hits(db, identity=identity, query=cleaned_query, limit=limit),
+            fallback_reason=reason,
+        )
+
     active_provider = provider or get_ollama_provider()
     try:
         vectors = active_provider.embed(cleaned_query)
         query_vector = vectors[0] if vectors else None
     except OllamaError as exc:
-        return KnowledgeSearchResult(
-            query=cleaned_query,
-            retrieval_mode="keyword_fallback",
-            hits=_keyword_fallback_hits(db, identity=identity, query=cleaned_query, limit=limit),
-            fallback_reason=str(exc),
-        )
+        return _fallback(str(exc))
 
     if query_vector is None:
-        return KnowledgeSearchResult(
-            query=cleaned_query,
-            retrieval_mode="keyword_fallback",
-            hits=_keyword_fallback_hits(db, identity=identity, query=cleaned_query, limit=limit),
-            fallback_reason="empty_embedding_vector",
-        )
+        return _fallback("empty_embedding_vector")
 
     # Enforce RBAC on DocumentChunk BEFORE vector similarity ordering and LIMIT.
     chunk_scope_filter = _permitted_visibility_filter(identity, model=DocumentChunk)
@@ -643,12 +646,7 @@ def search_knowledge_chunks(
     rows = db.execute(stmt).all()
 
     if not rows:
-        return KnowledgeSearchResult(
-            query=cleaned_query,
-            retrieval_mode="keyword_fallback",
-            hits=_keyword_fallback_hits(db, identity=identity, query=cleaned_query, limit=limit),
-            fallback_reason="no_embedded_chunks_in_scope",
-        )
+        return _fallback("no_embedded_chunks_in_scope")
 
     hits = [
         KnowledgeChunkHit(

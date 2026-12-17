@@ -539,30 +539,36 @@ def seed_acme_business_data(db: Session) -> None:
 
     seeded_docs = db.scalars(select(Document).where(Document.is_seeded.is_(True))).all()
     existing_chunk_doc_ids = set(db.scalars(select(DocumentChunk.document_id).distinct()).all())
-    new_chunks: list[tuple[DocumentChunk, str]] = []
     for seeded_doc in seeded_docs:
         if seeded_doc.id in existing_chunk_doc_ids:
             continue
         for chunk_idx, segment in enumerate(chunk_text(seeded_doc.content)):
-            chunk = DocumentChunk(
-                document_id=seeded_doc.id,
-                chunk_index=chunk_idx,
-                content=segment,
-                visibility=seeded_doc.visibility,
-                department_id=seeded_doc.department_id,
-                owner_user_id=seeded_doc.owner_user_id,
+            db.add(
+                DocumentChunk(
+                    document_id=seeded_doc.id,
+                    chunk_index=chunk_idx,
+                    content=segment,
+                    visibility=seeded_doc.visibility,
+                    department_id=seeded_doc.department_id,
+                    owner_user_id=seeded_doc.owner_user_id,
+                )
             )
-            db.add(chunk)
-            new_chunks.append((chunk, f"{seeded_doc.title}\n\n{segment}"))
+    db.flush()
 
-    if new_chunks:
+    # Backfill embeddings for any seeded chunks still missing an embedding
+    unembedded_rows = db.execute(
+        select(DocumentChunk, Document.title)
+        .join(Document, DocumentChunk.document_id == Document.id)
+        .where(Document.is_seeded.is_(True), DocumentChunk.embedding.is_(None))
+    ).all()
+    if unembedded_rows:
         provider = get_ollama_provider()
         provider.health_timeout = 0.5
         if provider.health().embedding_model_available:
             try:
-                vectors = provider.embed([text for _, text in new_chunks])
-                if len(vectors) == len(new_chunks):
-                    for (chunk, _), vec in zip(new_chunks, vectors, strict=True):
+                vectors = provider.embed([f"{title}\n\n{chunk.content}" for chunk, title in unembedded_rows])
+                if len(vectors) == len(unembedded_rows):
+                    for (chunk, _), vec in zip(unembedded_rows, vectors, strict=True):
                         chunk.embedding = vec
                         chunk.embedding_model = provider.embedding_model
             except OllamaError:

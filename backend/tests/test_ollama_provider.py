@@ -146,6 +146,29 @@ def test_chat_structured_json_fallback_parses_fenced_tool_call() -> None:
     assert res.tool_calls[0].arguments == {"query": "holiday calendar"}
 
 
+def test_chat_structured_json_fallback_parses_prose_prefixed_json() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "model": "gemma4:12b-mlx",
+                "message": {
+                    "role": "assistant",
+                    "content": 'Let me look that up: {"tool": "kb_search", "arguments": {"query": "pto"}}',
+                },
+            },
+        )
+
+    tools = [{"type": "function", "function": {"name": "kb_search", "parameters": {}}}]
+    provider = _mock_provider(handler)
+    res = provider.chat([{"role": "user", "content": "pto?"}], tools=tools)
+
+    assert res.used_json_fallback is True
+    assert len(res.tool_calls) == 1
+    assert res.tool_calls[0].name == "kb_search"
+    assert res.tool_calls[0].arguments == {"query": "pto"}
+
+
 def test_chat_raises_model_not_found_and_unavailable() -> None:
     def handler_404(request: httpx.Request) -> httpx.Response:
         return httpx.Response(404, json={"error": "model 'gemma4:12b-mlx' not found"})
