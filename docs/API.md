@@ -115,6 +115,12 @@ Returns recent durable audit events (`limit`, optional `event_type`, `actor_type
 ### `GET /api/developer/users`
 Returns business/tester account lifecycle summary counts (`total`, `pending`, `active`, `deactivated`) and redacted account summaries (never exposing password or session hashes). Emits `developer.console_inspected` (`action="inspect_tester_accounts"`).
 
+### `POST /api/developer/environment/reset`
+Requires `{"confirm": true}`. Clears tester-created business data, tester sessions, `Conversation`s, `Message`s, `MemoryRecord`s, `Approval`s, `AgentInvocation`s, and `ToolExecution`s, restores the canonical Acme Technologies baseline, and preserves Developer accounts, bootstrap Super Admin, and `audit_events`.
+
+### `GET /api/developer/agent-activity`
+Returns live `OllamaHealthStatus` (`chat_model`, `embedding_model`, availability, installed models) alongside recent redacted `agent_invocations`, `tool_executions`, `approvals`, and `memory_records` (filterable by `limit`, `correlation_id`, `agent_id`, `tool_id`, `invocation_status`, `tool_status`, `approval_status`, `memory_type`). Emits `developer.console_inspected` (`action="inspect_agent_activity"`).
+
 ---
 
 ## 5. Employee Directory (`/api/directory/*`)
@@ -234,3 +240,60 @@ Requires `access_request:create:own`. Submits a new `PENDING` simulated access r
 
 ### `POST /api/tickets/access-requests/{request_id}/decision`
 Requires `access_request:approve:all`. Approves (`APPROVED`) or denies (`DENIED`) a `PENDING` simulated access request with optional `decision_notes`, updating local database state only and emitting `access_request.approved` or `access_request.denied`.
+
+---
+
+## 9. Orbit Chat & Conversations (`/api/conversations/*`)
+
+All `/api/conversations/*` endpoints require an authenticated `ACTIVE` business user and enforce strict `user_id` ownership server-side.
+
+### `GET /api/conversations`
+Lists conversations owned by the authenticated user.
+
+### `POST /api/conversations`
+Creates a new conversation (`title` optional).
+
+### `GET /api/conversations/{conversation_id}`
+Returns conversation metadata and ordered `messages` for the owner (`403` / `404` otherwise).
+
+### `DELETE /api/conversations/{conversation_id}`
+Deletes a conversation owned by the authenticated user (`204 No Content`).
+
+### `POST /api/conversations/{conversation_id}/messages`
+Submits a user prompt (`{"content": "..."}`) to the `Orbit Orchestrator`, runs any authorized specialist delegation and `ToolRegistry` calls, persists the user and assistant messages, and returns a structured `ChatMessageResponse` containing `user_message`, `assistant_message`, `delegation_summary`, and any `pending_approvals`.
+
+---
+
+## 10. Persistent Memory (`/api/memory/*`)
+
+All `/api/memory/*` endpoints require an authenticated `ACTIVE` business user and are strictly scoped to the caller's `user_id`.
+
+### `GET /api/memory`
+Lists `MemoryRecord` entries for the authenticated user.
+
+### `POST /api/memory`
+Creates a `MemoryRecord` (`content`, `memory_type`, optional `source_conversation_id`, `metadata`).
+
+### `POST /api/memory/reset`
+Deletes all `MemoryRecord` entries owned by the authenticated user.
+
+### `DELETE /api/memory/{memory_id}`
+Deletes a single `MemoryRecord` owned by the authenticated user (`204 No Content`).
+
+---
+
+## 11. Action Approvals (`/api/approvals/*`)
+
+All `/api/approvals/*` endpoints require an authenticated `ACTIVE` business user and enforce ownership, expiry, active RBAC permissions, and canonical `params_hash` verification server-side.
+
+### `GET /api/approvals`
+Lists `Approval` records owned by the authenticated user (optional `status` filter).
+
+### `GET /api/approvals/{approval_id}`
+Returns details for a single `Approval` owned by the authenticated user.
+
+### `POST /api/approvals/{approval_id}/approve`
+Locks the `Approval` row, validates `PENDING` status, non-expiration, active user RBAC, and `params_hash` integrity, executes the approved tool (`send_email` or `request_access`), and transitions to `EXECUTED` (or `FAILED`).
+
+### `POST /api/approvals/{approval_id}/reject`
+Rejects a `PENDING` `Approval` (optional `{"reason": "..."}`) and transitions it to `REJECTED`.

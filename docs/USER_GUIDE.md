@@ -105,3 +105,14 @@ Submit support requests and track access approvals in the **IT Service Desk** (`
 1. **Support Tickets:** Switch to the **Support Tickets** tab to search and filter your tickets by status (`OPEN`, `IN_PROGRESS`, `RESOLVED`, `CLOSED`) or priority (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`). Click **+ New Ticket** to report an issue with a category and priority.
 2. **Simulated Access Requests:** Switch to the **Access Requests** tab and click **+ Request Access** to request simulated access to an internal system (`target_system`, `requested_role`, `justification`).
 3. **IT Admin Triage & Approval:** Users with **IT Admin** or **Super Admin** roles can toggle to **All IT Tickets** / **All Access Requests**, assign tickets to colleagues, update resolution status and notes, and approve or deny pending access requests.
+
+---
+
+## 10. Orbit Chat, Memory & Action Approvals (`/chat`, `/approvals`)
+
+Use **Orbit Chat** (`/chat`) to ask questions and coordinate internal workflows within your Acme Technologies permissions:
+
+1. **Conversations:** Create new conversations, switch between past threads in the sidebar, or delete conversations you no longer need.
+2. **Assistant Capabilities:** Orbit routes your request to specialized internal assistants for Knowledge Base search, Email & Directory lookup, and Task & IT Service Desk operations. Every action is strictly bounded by your Acme Technologies role and permissions.
+3. **Persistent Memory:** Open the **Memory** drawer in Orbit Chat to inspect saved preferences or facts, delete individual memory entries, or reset all of your saved memories.
+4. **Action Approvals (`/approvals`):** High-impact actions—such as sending a simulated email (`send_email`) or submitting an access request (`request_access`)—never execute automatically. Orbit creates a **Pending Approval** card directly in the chat thread (and in the **Approvals** page at `/approvals`) showing the exact action details so you can review and click **Approve & Execute** or **Reject**.

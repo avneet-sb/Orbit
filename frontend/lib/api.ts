@@ -438,6 +438,131 @@ export function resetDeveloperEnvironment(
   });
 }
 
+export interface DeveloperOllamaHealth {
+  status: "ok" | "degraded" | "unavailable";
+  reachable: boolean;
+  base_url: string;
+  chat_model: string;
+  embedding_model: string;
+  chat_model_available: boolean;
+  embedding_model_available: boolean;
+  installed_models: string[];
+  detail: string | null;
+}
+
+export interface DeveloperAgentInvocationItem {
+  id: string;
+  correlation_id: string;
+  conversation_id: string | null;
+  user_id: string;
+  sender_agent_id: string;
+  receiver_agent_id: string;
+  message_type: string;
+  status: string;
+  step_count: number;
+  retry_count: number;
+  duration_ms: number;
+  error_message: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface DeveloperToolExecutionItem {
+  id: string;
+  correlation_id: string;
+  conversation_id: string | null;
+  agent_id: string;
+  user_id: string;
+  tool_id: string;
+  tool_version: string;
+  status: string;
+  authorization_decision: string;
+  denial_reason: string | null;
+  side_effect_class: string;
+  requires_approval: boolean;
+  input_payload: Record<string, unknown>;
+  output_payload: Record<string, unknown> | null;
+  error_message: string | null;
+  duration_ms: number;
+  created_at: string;
+}
+
+export interface DeveloperApprovalItem {
+  id: string;
+  user_id: string;
+  conversation_id: string | null;
+  correlation_id: string;
+  agent_id: string;
+  tool_id: string;
+  tool_version: string;
+  params_json: Record<string, unknown>;
+  params_hash: string;
+  material_params: Record<string, unknown>;
+  target_resource_type: string | null;
+  target_resource_id: string | null;
+  status: string;
+  expires_at: string;
+  decided_by_user_id: string | null;
+  decided_at: string | null;
+  decision_reason: string | null;
+  executed_at: string | null;
+  execution_id: string | null;
+  execution_result: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface DeveloperMemoryRecordItem {
+  id: string;
+  user_id: string;
+  source_conversation_id: string | null;
+  content: string;
+  memory_type: string;
+  is_trusted_instruction: boolean;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DeveloperAgentActivityResponse {
+  ollama: DeveloperOllamaHealth;
+  counts: {
+    agent_invocations: number;
+    tool_executions: number;
+    approvals: number;
+    memory_records: number;
+  };
+  agent_invocations: DeveloperAgentInvocationItem[];
+  tool_executions: DeveloperToolExecutionItem[];
+  approvals: DeveloperApprovalItem[];
+  memory_records: DeveloperMemoryRecordItem[];
+}
+
+export function fetchDeveloperAgentActivity(params?: {
+  limit?: number;
+  correlation_id?: string;
+  agent_id?: string;
+  tool_id?: string;
+  invocation_status?: string;
+  tool_status?: string;
+  approval_status?: string;
+  memory_type?: string;
+}): Promise<DeveloperAgentActivityResponse> {
+  const qs = new URLSearchParams();
+  if (params?.limit) qs.set("limit", String(params.limit));
+  if (params?.correlation_id) qs.set("correlation_id", params.correlation_id);
+  if (params?.agent_id) qs.set("agent_id", params.agent_id);
+  if (params?.tool_id) qs.set("tool_id", params.tool_id);
+  if (params?.invocation_status) qs.set("invocation_status", params.invocation_status);
+  if (params?.tool_status) qs.set("tool_status", params.tool_status);
+  if (params?.approval_status) qs.set("approval_status", params.approval_status);
+  if (params?.memory_type) qs.set("memory_type", params.memory_type);
+  const query = qs.toString();
+  return requestJson<DeveloperAgentActivityResponse>(
+    `/api/developer/agent-activity${query ? `?${query}` : ""}`,
+    { method: "GET" },
+  );
+}
+
 export interface DirectoryDepartmentSummary {
   id: string;
   code: string;

@@ -3,10 +3,12 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import {
+  DeveloperAgentActivityResponse,
   DeveloperAuditEventsResponse,
   DeveloperConsoleOverview,
   DeveloperEnvironmentResetResponse,
   DeveloperTesterOverviewResponse,
+  fetchDeveloperAgentActivity,
   fetchDeveloperAuditEvents,
   fetchDeveloperOverview,
   fetchDeveloperUsers,
@@ -14,11 +16,16 @@ import {
   resetDeveloperEnvironment,
 } from "@/lib/api";
 
+type AgentActivityTab = "invocations" | "tools" | "approvals" | "memory";
+
 export default function DeveloperConsolePage() {
   const router = useRouter();
   const [overview, setOverview] = useState<DeveloperConsoleOverview | null>(null);
   const [auditData, setAuditData] = useState<DeveloperAuditEventsResponse | null>(null);
   const [usersData, setUsersData] = useState<DeveloperTesterOverviewResponse | null>(null);
+  const [agentActivity, setAgentActivity] = useState<DeveloperAgentActivityResponse | null>(null);
+  const [activityTab, setActivityTab] = useState<AgentActivityTab>("invocations");
+  const [correlationFilter, setCorrelationFilter] = useState("");
   const [actorTypeFilter, setActorTypeFilter] = useState("");
   const [outcomeFilter, setOutcomeFilter] = useState("");
   const [loading, setLoading] = useState(true);
@@ -32,7 +39,7 @@ export default function DeveloperConsolePage() {
 
   const loadConsole = useCallback(async () => {
     try {
-      const [overviewRes, auditRes, usersRes] = await Promise.all([
+      const [overviewRes, auditRes, usersRes, activityRes] = await Promise.all([
         fetchDeveloperOverview(),
         fetchDeveloperAuditEvents({
           limit: 40,
@@ -40,10 +47,15 @@ export default function DeveloperConsolePage() {
           outcome: outcomeFilter || undefined,
         }),
         fetchDeveloperUsers(),
+        fetchDeveloperAgentActivity({
+          limit: 25,
+          correlation_id: correlationFilter.trim() || undefined,
+        }),
       ]);
       setOverview(overviewRes);
       setAuditData(auditRes);
       setUsersData(usersRes);
+      setAgentActivity(activityRes);
       setError(null);
     } catch (err: unknown) {
       const status = (err as { status?: number })?.status;
@@ -56,7 +68,7 @@ export default function DeveloperConsolePage() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [router, actorTypeFilter, outcomeFilter]);
+  }, [router, actorTypeFilter, outcomeFilter, correlationFilter]);
 
   useEffect(() => {
     void loadConsole();
@@ -82,6 +94,25 @@ export default function DeveloperConsolePage() {
         return;
       }
       setError("Unable to filter audit events.");
+    }
+  }
+
+  async function handleCorrelationFilterSubmit(nextCorrelation: string) {
+    setCorrelationFilter(nextCorrelation);
+    try {
+      const activityRes = await fetchDeveloperAgentActivity({
+        limit: 25,
+        correlation_id: nextCorrelation.trim() || undefined,
+      });
+      setAgentActivity(activityRes);
+      setError(null);
+    } catch (err: unknown) {
+      const status = (err as { status?: number })?.status;
+      if (status === 401 || status === 403) {
+        router.replace("/developer/login");
+        return;
+      }
+      setError("Unable to filter agent & tool activity.");
     }
   }
 
@@ -505,6 +536,430 @@ export default function DeveloperConsolePage() {
             })}
           </div>
         </section>
+
+        {/* Agent & Tool Activity */}
+        {agentActivity && (
+          <section style={{ display: "grid", gap: "12px" }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: "12px",
+              }}
+            >
+              <div style={{ display: "grid", gap: "4px" }}>
+                <h2 style={{ fontSize: "18px", fontWeight: 600, color: "var(--color-ink)" }}>
+                  Agent &amp; Tool Activity
+                </h2>
+                <p style={{ fontSize: "13px", color: "var(--color-body)" }}>
+                  Local Ollama model availability, orchestrator delegations, tool executions,
+                  approvals, and persistent memory records.
+                </p>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleCorrelationFilterSubmit(correlationFilter);
+                }}
+                style={{ display: "flex", gap: "8px", alignItems: "center" }}
+              >
+                <input
+                  type="text"
+                  value={correlationFilter}
+                  onChange={(e) => setCorrelationFilter(e.target.value)}
+                  placeholder="Filter by correlation_id..."
+                  aria-label="Filter agent activity by correlation ID"
+                  className="mono"
+                  style={{
+                    backgroundColor: "var(--color-surface-card)",
+                    color: "var(--color-ink)",
+                    border: "1px solid var(--color-hairline-strong)",
+                    borderRadius: "var(--rounded-md)",
+                    padding: "6px 10px",
+                    fontSize: "12px",
+                    width: "220px",
+                  }}
+                />
+                <button
+                  type="submit"
+                  style={{
+                    backgroundColor: "var(--color-surface-card)",
+                    color: "var(--color-ink)",
+                    border: "1px solid var(--color-hairline-strong)",
+                    borderRadius: "var(--rounded-md)",
+                    padding: "6px 12px",
+                    fontSize: "12px",
+                    fontWeight: 500,
+                    cursor: "pointer",
+                  }}
+                >
+                  Apply
+                </button>
+              </form>
+            </div>
+
+            {/* Ollama Runtime Card */}
+            <div
+              style={{
+                backgroundColor: "var(--color-surface-card)",
+                border: "1px solid var(--color-hairline)",
+                borderRadius: "var(--rounded-lg)",
+                padding: "16px 20px",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: "12px",
+              }}
+            >
+              <div style={{ display: "grid", gap: "4px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                  <span
+                    className="mono"
+                    style={{
+                      fontSize: "12px",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.06em",
+                      color: "var(--color-muted)",
+                    }}
+                  >
+                    Ollama Runtime
+                  </span>
+                  <span
+                    className="mono"
+                    style={{
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      color:
+                        agentActivity.ollama.status === "ok"
+                          ? "var(--color-semantic-success)"
+                          : "var(--color-semantic-error)",
+                    }}
+                  >
+                    {agentActivity.ollama.status}
+                  </span>
+                </div>
+                <div className="mono" style={{ fontSize: "12px", color: "var(--color-body)" }}>
+                  {agentActivity.ollama.base_url} · {agentActivity.ollama.detail ?? "—"}
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: "16px", flexWrap: "wrap", fontSize: "12px" }} className="mono">
+                <span>
+                  Chat:{" "}
+                  <strong
+                    style={{
+                      color: agentActivity.ollama.chat_model_available
+                        ? "var(--color-semantic-success)"
+                        : "var(--color-semantic-error)",
+                    }}
+                  >
+                    {agentActivity.ollama.chat_model}
+                  </strong>
+                </span>
+                <span>
+                  Embed:{" "}
+                  <strong
+                    style={{
+                      color: agentActivity.ollama.embedding_model_available
+                        ? "var(--color-semantic-success)"
+                        : "var(--color-semantic-error)",
+                    }}
+                  >
+                    {agentActivity.ollama.embedding_model}
+                  </strong>
+                </span>
+                <span style={{ color: "var(--color-muted)" }}>
+                  Installed: {agentActivity.ollama.installed_models.length}
+                </span>
+              </div>
+            </div>
+
+            {/* Sub-tabs */}
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              {(
+                [
+                  ["invocations", `Agent Invocations (${agentActivity.counts.agent_invocations})`],
+                  ["tools", `Tool Executions (${agentActivity.counts.tool_executions})`],
+                  ["approvals", `Approvals (${agentActivity.counts.approvals})`],
+                  ["memory", `Memory Records (${agentActivity.counts.memory_records})`],
+                ] as [AgentActivityTab, string][]
+              ).map(([tabKey, label]) => {
+                const active = activityTab === tabKey;
+                return (
+                  <button
+                    key={tabKey}
+                    type="button"
+                    onClick={() => setActivityTab(tabKey)}
+                    style={{
+                      backgroundColor: active ? "var(--color-ink)" : "var(--color-surface-card)",
+                      color: active ? "var(--color-canvas)" : "var(--color-ink)",
+                      border: "1px solid var(--color-hairline-strong)",
+                      borderRadius: "var(--rounded-md)",
+                      padding: "7px 14px",
+                      fontSize: "13px",
+                      fontWeight: 500,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              style={{
+                backgroundColor: "var(--color-surface-card)",
+                border: "1px solid var(--color-hairline)",
+                borderRadius: "var(--rounded-lg)",
+                overflowX: "auto",
+              }}
+            >
+              {activityTab === "invocations" && (
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
+                  <thead>
+                    <tr
+                      style={{
+                        borderBottom: "1px solid var(--color-hairline)",
+                        backgroundColor: "var(--color-canvas-soft)",
+                        textAlign: "left",
+                        color: "var(--color-muted)",
+                      }}
+                    >
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Time</th>
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Route</th>
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Status</th>
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Steps / Latency</th>
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Correlation / Metadata</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {agentActivity.agent_invocations.length > 0 ? (
+                      agentActivity.agent_invocations.map((inv) => (
+                        <tr key={inv.id} style={{ borderBottom: "1px solid var(--color-hairline-soft)" }}>
+                          <td className="mono" style={{ padding: "10px 14px", whiteSpace: "nowrap", color: "var(--color-muted)" }}>
+                            {new Date(inv.created_at).toLocaleString()}
+                          </td>
+                          <td className="mono" style={{ padding: "10px 14px" }}>
+                            <div>{inv.sender_agent_id} → {inv.receiver_agent_id}</div>
+                            <div style={{ fontSize: "12px", color: "var(--color-muted)" }}>{inv.message_type}</div>
+                          </td>
+                          <td className="mono" style={{ padding: "10px 14px" }}>
+                            <span
+                              style={{
+                                color:
+                                  inv.status === "COMPLETED"
+                                    ? "var(--color-semantic-success)"
+                                    : "var(--color-semantic-error)",
+                              }}
+                            >
+                              {inv.status}
+                            </span>
+                          </td>
+                          <td className="mono" style={{ padding: "10px 14px" }}>
+                            {inv.step_count} steps · {inv.retry_count} retries · {inv.duration_ms}ms
+                          </td>
+                          <td className="mono" style={{ padding: "10px 14px", maxWidth: "340px", overflowWrap: "anywhere" }}>
+                            <div style={{ fontSize: "12px", color: "var(--color-muted)" }}>{inv.correlation_id}</div>
+                            <div style={{ fontSize: "12px", color: "var(--color-body)" }}>
+                              {inv.error_message ?? JSON.stringify(inv.metadata)}
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={5} style={{ padding: "18px 14px", color: "var(--color-muted)" }}>
+                          No agent invocations recorded yet.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              )}
+
+              {activityTab === "tools" && (
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
+                  <thead>
+                    <tr
+                      style={{
+                        borderBottom: "1px solid var(--color-hairline)",
+                        backgroundColor: "var(--color-canvas-soft)",
+                        textAlign: "left",
+                        color: "var(--color-muted)",
+                      }}
+                    >
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Time</th>
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Tool / Agent</th>
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Decision / Status</th>
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Side Effect</th>
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Input (Redacted)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {agentActivity.tool_executions.length > 0 ? (
+                      agentActivity.tool_executions.map((te) => (
+                        <tr key={te.id} style={{ borderBottom: "1px solid var(--color-hairline-soft)" }}>
+                          <td className="mono" style={{ padding: "10px 14px", whiteSpace: "nowrap", color: "var(--color-muted)" }}>
+                            {new Date(te.created_at).toLocaleString()}
+                          </td>
+                          <td className="mono" style={{ padding: "10px 14px" }}>
+                            <div style={{ fontWeight: 500, color: "var(--color-ink)" }}>{te.tool_id}</div>
+                            <div style={{ fontSize: "12px", color: "var(--color-muted)" }}>
+                              {te.agent_id} · {te.duration_ms}ms
+                            </div>
+                          </td>
+                          <td className="mono" style={{ padding: "10px 14px" }}>
+                            <div
+                              style={{
+                                color:
+                                  te.status === "ALLOWED"
+                                    ? "var(--color-semantic-success)"
+                                    : "var(--color-semantic-error)",
+                              }}
+                            >
+                              {te.status}
+                            </div>
+                            <div style={{ fontSize: "12px", color: "var(--color-muted)" }}>
+                              {te.authorization_decision}
+                              {te.denial_reason ? ` (${te.denial_reason})` : ""}
+                            </div>
+                          </td>
+                          <td className="mono" style={{ padding: "10px 14px" }}>
+                            {te.side_effect_class}
+                            {te.requires_approval ? " (approval)" : ""}
+                          </td>
+                          <td className="mono" style={{ padding: "10px 14px", maxWidth: "340px", overflowWrap: "anywhere", fontSize: "12px" }}>
+                            {JSON.stringify(te.input_payload)}
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={5} style={{ padding: "18px 14px", color: "var(--color-muted)" }}>
+                          No tool executions recorded yet.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              )}
+
+              {activityTab === "approvals" && (
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
+                  <thead>
+                    <tr
+                      style={{
+                        borderBottom: "1px solid var(--color-hairline)",
+                        backgroundColor: "var(--color-canvas-soft)",
+                        textAlign: "left",
+                        color: "var(--color-muted)",
+                      }}
+                    >
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Created</th>
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Tool / Agent</th>
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Status</th>
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Params Hash</th>
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Material Params</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {agentActivity.approvals.length > 0 ? (
+                      agentActivity.approvals.map((app) => (
+                        <tr key={app.id} style={{ borderBottom: "1px solid var(--color-hairline-soft)" }}>
+                          <td className="mono" style={{ padding: "10px 14px", whiteSpace: "nowrap", color: "var(--color-muted)" }}>
+                            {new Date(app.created_at).toLocaleString()}
+                          </td>
+                          <td className="mono" style={{ padding: "10px 14px" }}>
+                            <div style={{ fontWeight: 500, color: "var(--color-ink)" }}>{app.tool_id}</div>
+                            <div style={{ fontSize: "12px", color: "var(--color-muted)" }}>{app.agent_id}</div>
+                          </td>
+                          <td className="mono" style={{ padding: "10px 14px" }}>
+                            <span
+                              style={{
+                                color:
+                                  app.status === "EXECUTED"
+                                    ? "var(--color-semantic-success)"
+                                    : app.status === "PENDING"
+                                      ? "var(--color-primary)"
+                                      : "var(--color-semantic-error)",
+                              }}
+                            >
+                              {app.status}
+                            </span>
+                          </td>
+                          <td className="mono" style={{ padding: "10px 14px", fontSize: "12px", color: "var(--color-muted)" }}>
+                            {app.params_hash.slice(0, 12)}…
+                          </td>
+                          <td className="mono" style={{ padding: "10px 14px", maxWidth: "340px", overflowWrap: "anywhere", fontSize: "12px" }}>
+                            {JSON.stringify(app.material_params)}
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={5} style={{ padding: "18px 14px", color: "var(--color-muted)" }}>
+                          No approval records created yet.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              )}
+
+              {activityTab === "memory" && (
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
+                  <thead>
+                    <tr
+                      style={{
+                        borderBottom: "1px solid var(--color-hairline)",
+                        backgroundColor: "var(--color-canvas-soft)",
+                        textAlign: "left",
+                        color: "var(--color-muted)",
+                      }}
+                    >
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Created</th>
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Type / Trust</th>
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Content</th>
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Metadata (Redacted)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {agentActivity.memory_records.length > 0 ? (
+                      agentActivity.memory_records.map((mem) => (
+                        <tr key={mem.id} style={{ borderBottom: "1px solid var(--color-hairline-soft)" }}>
+                          <td className="mono" style={{ padding: "10px 14px", whiteSpace: "nowrap", color: "var(--color-muted)" }}>
+                            {new Date(mem.created_at).toLocaleString()}
+                          </td>
+                          <td className="mono" style={{ padding: "10px 14px" }}>
+                            <div>{mem.memory_type}</div>
+                            <div style={{ fontSize: "12px", color: "var(--color-muted)" }}>
+                              trusted_instruction={String(mem.is_trusted_instruction)}
+                            </div>
+                          </td>
+                          <td style={{ padding: "10px 14px", maxWidth: "360px", color: "var(--color-ink)" }}>
+                            {mem.content}
+                          </td>
+                          <td className="mono" style={{ padding: "10px 14px", maxWidth: "280px", overflowWrap: "anywhere", fontSize: "12px" }}>
+                            {JSON.stringify(mem.metadata)}
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={4} style={{ padding: "18px 14px", color: "var(--color-muted)" }}>
+                          No persistent memory records stored yet.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </section>
+        )}
 
         {/* Tester Account Overview */}
         <section style={{ display: "grid", gap: "12px" }}>

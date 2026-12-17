@@ -143,7 +143,40 @@ Environment variables (`ORBIT_BOOTSTRAP_ADMIN_*` and `ORBIT_BOOTSTRAP_DEV_*`) ar
   - `ingest_document_chunks` (called on document creation/upload and during `seed_acme_data`) chunks documents and stores embeddings when Ollama is available, or stores chunks with `embedding=NULL` when offline.
   - `search_knowledge_chunks` applies `_permitted_visibility_filter(identity, model=DocumentChunk)` in SQL *before* `pgvector` cosine-distance ranking and `LIMIT`, and automatically falls back to Phase 2 scoped keyword search when Ollama is unavailable.
 
+### Central Tool Registry & Telemetry (Phase 3 Ticket 02)
+- **Declarative 12-Tool Registry (`backend/app/services/tool_registry.py`, `backend/app/schemas/tools.py`):**
+  - Defines 12 domain tools across 3 specialist agents:
+    - `knowledge_agent`: `search_documents`, `read_document`
+    - `communication_agent`: `search_emails`, `read_email`, `draft_email`, `send_email`
+    - `operations_agent`: `create_task`, `update_task`, `assign_task`, `create_ticket`, `request_access`, `search_employees`
+  - Every tool call passes through `ToolRegistry.execute(...)`, which enforces 3 layers server-side: active `User` RBAC permission, `Agent` capability allowlist, and `Resource` scope/ownership.
+  - Every execution attempt records a `ToolExecution` row (`backend/app/db/models/tool.py`) with `status` (`ALLOWED`, `DENIED`, `PENDING_APPROVAL`, `ERROR`), `authorization_decision`, `side_effect_class`, `input_payload`, `output_payload`, and `duration_ms`.
+
+### Conversations & Persistent Memory (Phase 3 Ticket 03)
+- **Schema & API (`backend/app/db/models/conversation.py`, `backend/app/api/conversations.py`, `backend/app/api/memory.py`):**
+  - `Conversation` and `Message` store user-scoped chat threads with strict `user_id` ownership checks.
+  - `MemoryRecord` stores user-scoped persistent memory entries (`content`, `memory_type`, `is_trusted_instruction`, `source_conversation_id`, `metadata`) with inspect, create, delete, and reset endpoints.
+  - `reset_environment` (`backend/app/services/environment.py`) clears tester `Conversation`s, `Message`s, `MemoryRecord`s, `Approval`s, `AgentInvocation`s, and `ToolExecution`s alongside business data while preserving Developer accounts, bootstrap Super Admin, and `audit_events`.
+
+### Orbit Orchestrator & Specialist Agents (Phase 3 Ticket 04)
+- **Typed In-Process Delegation (`backend/app/services/orchestrator.py`, `backend/app/schemas/agents.py`):**
+  - `Orbit Orchestrator` handles `POST /api/conversations/{conversation_id}/messages`, delegates to `knowledge_agent`, `communication_agent`, or `operations_agent` via typed `DelegationRequest` / `DelegationResponse` contracts, and wraps specialist outputs as untrusted data.
+  - Peer-to-peer specialist delegation is blocked in the backend; bounded step counts, retries, and timeouts are enforced per invocation.
+  - Every delegation and policy block records an `AgentInvocation` row (`backend/app/db/models/agent.py`) with `correlation_id`, `step_count`, `retry_count`, `duration_ms`, and `status`.
+
+### Approval Lifecycle & Orbit Chat UI (Phase 3 Ticket 05)
+- **High-Impact Action Approvals (`backend/app/db/models/approval.py`, `backend/app/services/approvals.py`, `backend/app/api/approvals.py`):**
+  - High-impact tools (`send_email`, `request_access`) return `PENDING_APPROVAL` from `ToolRegistry` and create a single-use, time-bounded `Approval` record bound to `user_id`, `conversation_id`, `tool_id`, and a canonical SHA-256 `params_hash`.
+  - `POST /api/approvals/{approval_id}/approve` locks the row (`FOR UPDATE`), verifies ownership, expiry, active user RBAC, and `params_hash` integrity, executes the tool, and transitions `PENDING` -> `EXECUTED` (or `FAILED`).
+- **Tester UI (`frontend/app/chat/page.tsx`, `frontend/app/approvals/page.tsx`, `frontend/components/ApprovalCard.tsx`):**
+  - Orbit Chat provides multi-conversation chat, persistent memory inspection/deletion/reset, delegation/tool summary pills, and inline approval confirmation cards alongside the `/approvals` queue.
+
+### Developer Console Agent Telemetry (Phase 3 Ticket 06)
+- **Agent & Tool Activity (`backend/app/api/developer.py`, `backend/app/services/developer.py`, `frontend/app/developer/page.tsx`):**
+  - `GET /api/developer/agent-activity` (Developer-only) returns live `OllamaHealthStatus` (`chat_model`, `embedding_model`, availability, installed models) and recent `AgentInvocation`, `ToolExecution`, `Approval`, and `MemoryRecord` items with sensitive keys redacted and `developer.console_inspected` audited.
+  - `/developer` renders the **Agent & Tool Activity** view with `correlation_id` filtering and tabbed inspection tables.
+
 ## 3. Planned & Deferred Functionality
 
-- **Planned (Phase 3):** Central tool registry, Orchestrator, specialist agents, persistent memory, approval workflows, and Orbit Chat UI.
+- **Planned (Phases 4–5):** Controlled OWASP ASI01–ASI10 vulnerability scenarios and `docs/EXPLOIT_PLAYBOOK.md` entries.
 - **Deferred (Post-Initial-Release):** Automated risk validation engine (`Scenario`, `ScenarioEvaluation`, `EvidenceRecord`).

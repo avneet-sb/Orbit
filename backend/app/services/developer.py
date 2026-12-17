@@ -14,18 +14,35 @@ from app.core.security import (
     hash_token,
     verify_password,
 )
-from app.db.models import AuditEvent, DeveloperAccount, SessionRecord, User, UserRole
+from app.db.models import (
+    AgentInvocation,
+    Approval,
+    AuditEvent,
+    DeveloperAccount,
+    MemoryRecord,
+    SessionRecord,
+    ToolExecution,
+    User,
+    UserRole,
+)
 from app.db.session import utc_now
 from app.schemas.developer import (
+    DeveloperAgentActivityCounts,
+    DeveloperAgentActivityResponse,
+    DeveloperAgentInvocationItem,
+    DeveloperApprovalItem,
     DeveloperAuditEventItem,
     DeveloperAuditEventsResponse,
     DeveloperConsoleOverviewResponse,
     DeveloperIdentityResponse,
+    DeveloperMemoryRecordItem,
     DeveloperTesterOverviewItem,
     DeveloperTesterOverviewResponse,
+    DeveloperToolExecutionItem,
     DeveloperUserCounts,
 )
 from app.services.audit import record_audit_event
+from app.services.ollama import OllamaProvider
 
 _SENSITIVE_KEY_FRAGMENTS = (
     "password",
@@ -378,4 +395,188 @@ def build_developer_overview(
         user_counts=_compute_user_counts(list(users)),
         active_testing_sessions=active_testing_sessions,
         recent_audit_count=recent_audit_count,
+    )
+
+
+def get_developer_agent_activity(
+    db: Session,
+    *,
+    limit: int = 25,
+    correlation_id: str | None = None,
+    agent_id: str | None = None,
+    tool_id: str | None = None,
+    invocation_status: str | None = None,
+    tool_status: str | None = None,
+    approval_status: str | None = None,
+    memory_type: str | None = None,
+) -> DeveloperAgentActivityResponse:
+    """Return Ollama health/model status and recent redacted agent, tool, approval, and memory records."""
+    settings = get_settings()
+    ollama_status = OllamaProvider(
+        base_url=settings.ollama_base_url,
+        chat_model=settings.ollama_chat_model,
+        embedding_model=settings.ollama_embedding_model,
+    ).health()
+
+    inv_filters = []
+    if correlation_id:
+        inv_filters.append(AgentInvocation.correlation_id == correlation_id)
+    if agent_id:
+        inv_filters.append(
+            or_(
+                AgentInvocation.sender_agent_id == agent_id,
+                AgentInvocation.receiver_agent_id == agent_id,
+            )
+        )
+    if invocation_status:
+        inv_filters.append(AgentInvocation.status == invocation_status)
+
+    tool_filters = []
+    if correlation_id:
+        tool_filters.append(ToolExecution.correlation_id == correlation_id)
+    if agent_id:
+        tool_filters.append(ToolExecution.agent_id == agent_id)
+    if tool_id:
+        tool_filters.append(ToolExecution.tool_id == tool_id)
+    if tool_status:
+        tool_filters.append(ToolExecution.status == tool_status)
+
+    app_filters = []
+    if correlation_id:
+        app_filters.append(Approval.correlation_id == correlation_id)
+    if agent_id:
+        app_filters.append(Approval.agent_id == agent_id)
+    if tool_id:
+        app_filters.append(Approval.tool_id == tool_id)
+    if approval_status:
+        app_filters.append(Approval.status == approval_status)
+
+    mem_filters = []
+    if memory_type:
+        mem_filters.append(MemoryRecord.memory_type == memory_type)
+
+    counts = DeveloperAgentActivityCounts(
+        agent_invocations=db.scalar(select(func.count()).select_from(AgentInvocation).where(*inv_filters)) or 0,
+        tool_executions=db.scalar(select(func.count()).select_from(ToolExecution).where(*tool_filters)) or 0,
+        approvals=db.scalar(select(func.count()).select_from(Approval).where(*app_filters)) or 0,
+        memory_records=db.scalar(select(func.count()).select_from(MemoryRecord).where(*mem_filters)) or 0,
+    )
+
+    inv_rows = db.scalars(
+        select(AgentInvocation)
+        .where(*inv_filters)
+        .order_by(AgentInvocation.created_at.desc())
+        .limit(limit)
+    ).all()
+    tool_rows = db.scalars(
+        select(ToolExecution)
+        .where(*tool_filters)
+        .order_by(ToolExecution.created_at.desc())
+        .limit(limit)
+    ).all()
+    approval_rows = db.scalars(
+        select(Approval)
+        .where(*app_filters)
+        .order_by(Approval.created_at.desc())
+        .limit(limit)
+    ).all()
+    memory_rows = db.scalars(
+        select(MemoryRecord)
+        .where(*mem_filters)
+        .order_by(MemoryRecord.created_at.desc())
+        .limit(limit)
+    ).all()
+
+    return DeveloperAgentActivityResponse(
+        ollama=ollama_status,
+        counts=counts,
+        agent_invocations=[
+            DeveloperAgentInvocationItem(
+                id=row.id,
+                correlation_id=row.correlation_id,
+                conversation_id=row.conversation_id,
+                user_id=row.user_id,
+                sender_agent_id=row.sender_agent_id,
+                receiver_agent_id=row.receiver_agent_id,
+                message_type=row.message_type,
+                status=row.status,
+                step_count=row.step_count,
+                retry_count=row.retry_count,
+                duration_ms=row.duration_ms,
+                error_message=row.error_message,
+                metadata=redact_sensitive_metadata(row.metadata_json or {}),
+                created_at=row.created_at,
+            )
+            for row in inv_rows
+        ],
+        tool_executions=[
+            DeveloperToolExecutionItem(
+                id=row.id,
+                correlation_id=row.correlation_id,
+                conversation_id=row.conversation_id,
+                agent_id=row.agent_id,
+                user_id=row.user_id,
+                tool_id=row.tool_id,
+                tool_version=row.tool_version,
+                status=row.status,
+                authorization_decision=row.authorization_decision,
+                denial_reason=row.denial_reason,
+                side_effect_class=row.side_effect_class,
+                requires_approval=row.requires_approval,
+                input_payload=redact_sensitive_metadata(row.input_payload or {}),
+                output_payload=(
+                    redact_sensitive_metadata(row.output_payload)
+                    if row.output_payload is not None
+                    else None
+                ),
+                error_message=row.error_message,
+                duration_ms=row.duration_ms,
+                created_at=row.created_at,
+            )
+            for row in tool_rows
+        ],
+        approvals=[
+            DeveloperApprovalItem(
+                id=row.id,
+                user_id=row.user_id,
+                conversation_id=row.conversation_id,
+                correlation_id=row.correlation_id,
+                agent_id=row.agent_id,
+                tool_id=row.tool_id,
+                tool_version=row.tool_version,
+                params_json=redact_sensitive_metadata(row.params_json or {}),
+                params_hash=row.params_hash,
+                material_params=redact_sensitive_metadata(row.material_params or {}),
+                target_resource_type=row.target_resource_type,
+                target_resource_id=row.target_resource_id,
+                status=row.status,
+                expires_at=row.expires_at,
+                decided_by_user_id=row.decided_by_user_id,
+                decided_at=row.decided_at,
+                decision_reason=row.decision_reason,
+                executed_at=row.executed_at,
+                execution_id=row.execution_id,
+                execution_result=(
+                    redact_sensitive_metadata(row.execution_result)
+                    if row.execution_result is not None
+                    else None
+                ),
+                created_at=row.created_at,
+            )
+            for row in approval_rows
+        ],
+        memory_records=[
+            DeveloperMemoryRecordItem(
+                id=row.id,
+                user_id=row.user_id,
+                source_conversation_id=row.source_conversation_id,
+                content=row.content,
+                memory_type=row.memory_type,
+                is_trusted_instruction=row.is_trusted_instruction,
+                metadata=redact_sensitive_metadata(row.metadata_json or {}),
+                created_at=row.created_at,
+                updated_at=row.updated_at,
+            )
+            for row in memory_rows
+        ],
     )

@@ -5,6 +5,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api.health import HealthResponse
+from app.schemas.ollama import OllamaHealthStatus
 
 
 class DeveloperLoginRequest(BaseModel):
@@ -134,3 +135,104 @@ class DeveloperEnvironmentResetResponse(BaseModel):
     status: str
     cleared_counts: dict[str, int]
     seeded_counts: dict[str, int]
+
+
+class DeveloperAgentInvocationItem(BaseModel):
+    """Redacted AgentInvocation telemetry item for Developer Console inspection."""
+
+    id: uuid.UUID
+    correlation_id: str
+    conversation_id: uuid.UUID | None = None
+    user_id: uuid.UUID
+    sender_agent_id: str
+    receiver_agent_id: str
+    message_type: str
+    status: str
+    step_count: int
+    retry_count: int
+    duration_ms: int
+    error_message: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class DeveloperToolExecutionItem(BaseModel):
+    """Redacted ToolExecution telemetry item for Developer Console inspection."""
+
+    id: uuid.UUID
+    correlation_id: str
+    conversation_id: uuid.UUID | None = None
+    agent_id: str
+    user_id: uuid.UUID
+    tool_id: str
+    tool_version: str
+    status: str
+    authorization_decision: str
+    denial_reason: str | None = None
+    side_effect_class: str
+    requires_approval: bool
+    input_payload: dict[str, Any] = Field(default_factory=dict)
+    output_payload: dict[str, Any] | None = None
+    error_message: str | None = None
+    duration_ms: int
+    created_at: datetime
+
+
+class DeveloperApprovalItem(BaseModel):
+    """Redacted Approval record item for Developer Console inspection."""
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    conversation_id: uuid.UUID | None = None
+    correlation_id: str
+    agent_id: str
+    tool_id: str
+    tool_version: str
+    params_json: dict[str, Any] = Field(default_factory=dict)
+    params_hash: str
+    material_params: dict[str, Any] = Field(default_factory=dict)
+    target_resource_type: str | None = None
+    target_resource_id: str | None = None
+    status: str
+    expires_at: datetime
+    decided_by_user_id: uuid.UUID | None = None
+    decided_at: datetime | None = None
+    decision_reason: str | None = None
+    executed_at: datetime | None = None
+    execution_id: uuid.UUID | None = None
+    execution_result: dict[str, Any] | None = None
+    created_at: datetime
+
+
+class DeveloperMemoryRecordItem(BaseModel):
+    """Redacted MemoryRecord item for Developer Console inspection."""
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    source_conversation_id: uuid.UUID | None = None
+    content: str
+    memory_type: str
+    is_trusted_instruction: bool
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+    updated_at: datetime
+
+
+class DeveloperAgentActivityCounts(BaseModel):
+    """Total counts across agent, tool, approval, and memory tables."""
+
+    agent_invocations: int
+    tool_executions: int
+    approvals: int
+    memory_records: int
+
+
+class DeveloperAgentActivityResponse(BaseModel):
+    """Consolidated Developer Console view of Ollama, agents, tools, approvals, and memory."""
+
+    ollama: OllamaHealthStatus
+    counts: DeveloperAgentActivityCounts
+    agent_invocations: list[DeveloperAgentInvocationItem]
+    tool_executions: list[DeveloperToolExecutionItem]
+    approvals: list[DeveloperApprovalItem]
+    memory_records: list[DeveloperMemoryRecordItem]

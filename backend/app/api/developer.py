@@ -12,6 +12,7 @@ from app.core.config import get_settings
 from app.db.session import get_db
 from app.schemas.auth import LogoutResponse
 from app.schemas.developer import (
+    DeveloperAgentActivityResponse,
     DeveloperAuditEventsResponse,
     DeveloperAuthSessionResponse,
     DeveloperConsoleOverviewResponse,
@@ -24,6 +25,7 @@ from app.schemas.developer import (
 from app.services.developer import (
     DeveloperAccountInactiveError,
     build_developer_overview,
+    get_developer_agent_activity,
     list_developer_audit_events,
     list_developer_tester_overview,
     login_developer,
@@ -231,3 +233,46 @@ def developer_reset_environment(
         cleared_counts=summary["cleared_counts"],
         seeded_counts=summary["seeded_counts"],
     )
+
+
+@router.get("/agent-activity", response_model=DeveloperAgentActivityResponse)
+def developer_agent_activity(
+    request: Request,
+    limit: int = Query(default=25, ge=1, le=100),
+    correlation_id: str | None = Query(default=None),
+    agent_id: str | None = Query(default=None),
+    tool_id: str | None = Query(default=None),
+    invocation_status: str | None = Query(default=None),
+    tool_status: str | None = Query(default=None),
+    approval_status: str | None = Query(default=None),
+    memory_type: str | None = Query(default=None),
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperAgentActivityResponse:
+    """Inspect Ollama model health, AgentInvocations, ToolExecutions, Approvals, and MemoryRecords."""
+    result = get_developer_agent_activity(
+        db,
+        limit=limit,
+        correlation_id=correlation_id,
+        agent_id=agent_id,
+        tool_id=tool_id,
+        invocation_status=invocation_status,
+        tool_status=tool_status,
+        approval_status=approval_status,
+        memory_type=memory_type,
+    )
+    record_console_inspection(
+        db,
+        developer=ctx.developer,
+        session=ctx.session,
+        action="inspect_agent_activity",
+        resource_type="agent_activity",
+        correlation_id=_get_correlation_id(request),
+        metadata={
+            "limit": limit,
+            "correlation_id_filter": correlation_id,
+            "agent_id": agent_id,
+            "tool_id": tool_id,
+        },
+    )
+    return result
