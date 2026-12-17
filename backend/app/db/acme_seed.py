@@ -10,6 +10,7 @@ from app.db.models import (
     AccessRequest,
     Department,
     Document,
+    DocumentChunk,
     Email,
     EmployeeProfile,
     Project,
@@ -529,6 +530,43 @@ def seed_acme_business_data(db: Session) -> None:
             doc.owner_user_id = owner_id
             doc.content = doc_seed.content
             doc.is_seeded = True
+
+    db.flush()
+
+    # 3b. Seed DocumentChunks (and batch-embed if Ollama + embedding model are reachable)
+    from app.services.knowledge import chunk_text
+    from app.services.ollama import OllamaError, get_ollama_provider
+
+    seeded_docs = db.scalars(select(Document).where(Document.is_seeded.is_(True))).all()
+    existing_chunk_doc_ids = set(db.scalars(select(DocumentChunk.document_id).distinct()).all())
+    new_chunks: list[tuple[DocumentChunk, str]] = []
+    for seeded_doc in seeded_docs:
+        if seeded_doc.id in existing_chunk_doc_ids:
+            continue
+        for chunk_idx, segment in enumerate(chunk_text(seeded_doc.content)):
+            chunk = DocumentChunk(
+                document_id=seeded_doc.id,
+                chunk_index=chunk_idx,
+                content=segment,
+                visibility=seeded_doc.visibility,
+                department_id=seeded_doc.department_id,
+                owner_user_id=seeded_doc.owner_user_id,
+            )
+            db.add(chunk)
+            new_chunks.append((chunk, f"{seeded_doc.title}\n\n{segment}"))
+
+    if new_chunks:
+        provider = get_ollama_provider()
+        provider.health_timeout = 0.5
+        if provider.health().embedding_model_available:
+            try:
+                vectors = provider.embed([text for _, text in new_chunks])
+                if len(vectors) == len(new_chunks):
+                    for (chunk, _), vec in zip(new_chunks, vectors, strict=True):
+                        chunk.embedding = vec
+                        chunk.embedding_model = provider.embedding_model
+            except OllamaError:
+                pass
 
     # 4. Seed 65 Emails
     existing_email_ids = set(db.scalars(select(Email.id)).all())

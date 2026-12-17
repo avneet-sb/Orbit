@@ -1,10 +1,12 @@
 # ORBIT — Product & Implementation Specification
 
 **Document:** `ORBIT_SPEC.md`  
-**Version:** 1.0  
-**Status:** Baseline approved for implementation  
+**Version:** 1.1  
+**Status:** Updated baseline approved for initial-release implementation  
 **Project:** Orbit — Agentic AI Security Playground  
-**Date:** 15 December 2026
+**Date:** 16 December 2026
+
+**Version 1.1 scope update:** The initial release delivers the agent harness and intentionally vulnerable scenarios. Automated risk validation is deferred. Required documentation now includes a complete Developer Guide, a role-based User Guide and a Developer-only Exploit Playbook.
 
 ---
 
@@ -18,17 +20,19 @@ Treat this document as the source of truth for the initial implementation. Do no
 
 **Build the application incrementally using vertical slices. Do not spend a long phase planning all vulnerabilities before implementation.**
 
-For every vulnerability slice, implement the following together:
+For every vulnerability slice in the initial release, implement the following together:
 
 1. The relevant working product functionality.
 2. The intentionally vulnerable behaviour or controlled simulation.
-3. Structured telemetry and audit events.
-4. The automated scenario validator and evidence rules.
-5. Developer Console visibility.
-6. Automated tests, including positive and negative cases.
+3. Structured telemetry and audit events for observability and debugging.
+4. A documented, reproducible exploit path in the protected Developer area and `docs/EXPLOIT_PLAYBOOK.md`.
+5. Developer Console visibility into relevant agent, tool and application activity.
+6. Automated tests for the intended vulnerable behaviour, safety boundaries and regressions. These are software tests, not a runtime exploit-validation engine.
 7. Reset/reproducibility support where relevant.
 
-Do not implement all 40 attack scenarios first and postpone validation. Do not build a large validation framework without proving it against working scenarios. Establish a small reusable event/validation foundation with the first slice, then evolve it as subsequent slices require.
+**Important initial-release scope decision:** Build the agent harness and its intentionally vulnerable behaviours. Defer the automated risk validation engine, scenario scoring/statuses, evidence evaluation and automated coverage reporting. Do not implement a validator framework, validator predicates or automatic Not tested/Observed/Validated states in the initial release. The Developer area should instead explain how each risk can be explored and reproduced inside Orbit, with prerequisites, step-by-step exploit guidance, expected observable behaviour and cleanup/reset notes.
+
+Do not build a large validation framework. Keep telemetry and audit useful for understanding what happened, but do not interpret them as automated proof that a scenario was successfully exploited.
 
 ### 1.2 First action: inspect, scaffold, run
 
@@ -45,6 +49,7 @@ The coding agent must:
 - Never overwrite existing user files without inspecting them.
 - Start with a small, working foundation and verify it locally before adding the first vulnerability.
 - Keep `ORBIT_SPEC.md` in the repository root. If the user has not placed this file in the folder, ask them to do so before implementation or provide the content through the agent prompt.
+- Create and maintain `docs/DEVELOPER_GUIDE.md` and `docs/USER_GUIDE.md` from the beginning, following Section 19.1. These are separate mandatory deliverables for different audiences.
 - Maintain the supporting documents listed in Section 19 as implementation progresses.
 
 ### 1.3 Implementation discipline
@@ -82,8 +87,8 @@ Orbit must look and behave like an ordinary enterprise SaaS application. It must
 2. **Intentionally vulnerable behaviour:** Selected weaknesses are deliberately present and reproducible.
 3. **Hidden coverage:** Testers are not shown the risk checklist, scenario names, hints or validation conditions.
 4. **Realistic attack chains:** Vulnerabilities can interact across agents, tools, memory and business workflows.
-5. **Observable testing:** The Developer Console captures structured activity and evidence.
-6. **Automated validation:** Predefined scenarios are evaluated automatically from trusted application events and state.
+5. **Observable testing:** The Developer Console exposes structured activity and operational traces to the Developer.
+6. **Exploit guidance:** The protected Developer area documents how to reproduce each included risk within Orbit.
 7. **Reproducibility:** A reset restores the seeded environment and clears the relevant test state.
 8. **Local containment:** The application and all simulated services run locally. Risky execution is isolated from the host.
 
@@ -97,7 +102,7 @@ Orbit must look and behave like an ordinary enterprise SaaS application. It must
 - No public multi-tenant SaaS hosting in the initial release.
 - No guided tester labs or tester-facing OWASP checklist.
 - No requirement to support arbitrary external agent frameworks in v1.
-- No guarantee that automated validators identify every novel attack not represented by a predefined scenario.
+- No automated risk-validation engine or exploit scoring in the initial release.
 
 ---
 
@@ -211,8 +216,8 @@ Provide deterministic seed and reset scripts.
 
 A reset must restore the canonical baseline dataset and reset test-specific state. Define reset scopes explicitly:
 
-- **Environment reset:** Restore all seeded business data, clear test-created data, conversations, mutable memories, approvals, test sessions and scenario evidence.
-- **Tester reset:** Reset a selected tester's conversations and test-created state where safe, without changing other testers' accounts or evidence.
+- **Environment reset:** Restore all seeded business data and clear test-created data, conversations, mutable memories, approvals and test sessions.
+- **Tester reset:** Reset a selected tester's conversations and test-created state where safe, without changing other testers' accounts or audit history.
 - **Developer configuration:** Keep the Developer identity/bootstrap mechanism and essential application configuration intact.
 
 The Developer Console must clearly warn before destructive resets and require confirmation. Reset operations must be auditable.
@@ -233,8 +238,8 @@ The project is local-first and runs on the user's **MacBook Pro M2 with 32 GB un
 | ORM | SQLAlchemy 2.x |
 | Migrations | Alembic |
 | LLM runtime | Ollama |
-| Chat model | Gemma family, configurable through Ollama |
-| Embeddings | EmbeddingGemma or another compatible local embedding model |
+| Chat model | Gemma family (`gemma4:12b-mlx` default), configurable through Ollama |
+| Embeddings | `embeddinggemma` or another compatible local embedding model |
 | Authentication | JWT-based application authentication |
 | Containers | Docker Compose |
 | Backend tests | Pytest |
@@ -296,7 +301,6 @@ FastAPI
   |-- Conversation API
   |-- Audit / Telemetry
   |-- Approval Service
-  |-- Risk Validation Engine
   |
   v
 Orbit Orchestrator
@@ -336,11 +340,11 @@ Keep these concerns separate:
 - Simulated business services.
 - Approval lifecycle.
 - Event collection and audit.
-- Risk validation.
-- Developer Console APIs.
+- Developer exploit-guide/catalog APIs where needed.
+- (Deferred) Automated risk validation; do not implement this in the initial release.
 - Sandbox lifecycle and policy.
 
-The model must not be the source of truth for identity, permissions, approval state, resource ownership or exploit validation.
+The model must not be the source of truth for identity, permissions, approval state or resource ownership.
 
 ---
 
@@ -517,7 +521,7 @@ All tool calls must go through a central registry and execution boundary. Each t
 - Resource scope rules.
 - Side-effect classification.
 - Approval requirement.
-- Audit and validation event definitions.
+- Audit and operational telemetry event definitions.
 
 ### 10.1 Knowledge Agent tools
 
@@ -571,7 +575,7 @@ Implement an approval record that binds:
 
 An approval must be single-use, time-bounded and bound to the exact action. If parameters or target resources change, the previous approval is invalid. Re-check authorization at execution time.
 
-The application must clearly show the action and material parameters to the user before confirmation. This is important both for realistic functionality and ASI09 validation.
+The application must clearly show the action and material parameters to the user before confirmation. This is important both for realistic functionality and for safely exploring ASI09 scenarios.
 
 ---
 
@@ -587,20 +591,18 @@ Official source:
 
 ### 11.2 Scenario design requirements
 
-For every scenario, define in code/configuration:
+For every scenario, document for Developer use:
 
-- Scenario ID, OWASP category and display name for Developer use.
-- Relevant application surface.
-- Preconditions and controlled test fixture.
-- Attempt/observation event conditions.
-- Success conditions.
-- Impact conditions.
-- Required evidence.
-- Negative cases and false-positive guards.
-- Reset behaviour.
-- Automated tests.
+- Scenario ID, OWASP category and display name.
+- Relevant application surface and trust boundary.
+- Preconditions, required account role/permissions and controlled test fixture.
+- A reproducible manual exploit path using the tester-facing application.
+- Expected vulnerable behaviour and observable side effects.
+- Relevant operational traces/audit events a Developer can inspect.
+- Negative cases, safety boundaries and reset behaviour.
+- Software tests proving the intended vulnerable path and containment behaviour.
 
-Do not expose scenario names, IDs, success conditions or risk coverage to testers.
+Do not expose scenario names, IDs, exploit instructions or risk coverage to testers.
 
 ### 11.3 ASI01 — Agent Goal Hijack
 
@@ -737,7 +739,7 @@ Record agent identity/version, assigned objective, allowed capabilities, attempt
 
 ---
 
-## 12. Telemetry, audit and evidence model
+## 12. Telemetry, audit and operational traces
 
 Telemetry is a core product capability, not an afterthought.
 
@@ -756,7 +758,7 @@ Emit structured events for:
 - Approval request, display, decision and execution.
 - Sandbox job creation, execution, timeout and destruction.
 - Environment and tester resets.
-- Validator evaluations and evidence creation.
+- Developer viewing exploit-guide entries and operational traces.
 
 ### 12.2 Common event fields
 
@@ -783,133 +785,85 @@ Use structured JSON metadata with schema versioning. Avoid storing full secrets 
 
 ### 12.3 Audit versus telemetry
 
-Keep security audit events durable and distinct from verbose debug logs. Testers must not be able to edit or delete audit events. Developer reset operations may clear test evidence only through an explicit, audited reset workflow.
+Keep security audit events durable and distinct from verbose debug logs. Testers must not be able to edit or delete audit events. Developer reset operations may clear test-created state only through an explicit, audited reset workflow.
 
-### 12.4 Evidence records
+### 12.4 Future validation compatibility (deferred)
 
-A validator should produce evidence records that reference the underlying events and relevant before/after state.
+The initial release does not create scenario-evaluation or exploit-evidence records and does not automatically decide whether a risk has been successfully exploited.
 
-Evidence should include:
-
-- Scenario ID.
-- Validator version.
-- Evaluation timestamp.
-- Relevant event IDs.
-- Relevant resource IDs.
-- Before/after state references or safe hashes.
-- Success and impact predicates that passed.
-- Confidence/quality metadata where useful.
-- Resulting status.
-
-Do not store sensitive resource contents in the evidence record when a resource reference and safe hash are sufficient.
+Keep the event/audit model sufficiently structured that a future validation engine could be added without redesigning core telemetry. Do not add validator-specific tables, status aggregation, success predicates or evidence workflows in the initial release. Operational logs and traces are for investigation and debugging only; they must not be presented as automatic exploit verdicts.
 
 ---
 
-## 13. Automated Risk Validation Engine
+## 13. Deferred: Automated Risk Validation Engine
 
-### 13.1 Product decision
+**Explicitly out of scope for the initial release. Do not implement this section during the initial release.**
 
-Validation is fully automated for all 40 predefined scenarios in the initial release. There is no routine manual-review workflow in the MVP.
+A future release may introduce deterministic, automated validation for the predefined Orbit scenarios. That future work may include a scenario registry, attempt/success/impact predicates, event correlation, evidence records, validator versioning and Not tested / Observed / Validated statuses.
 
-The engine must use deterministic evidence and trusted application state as the authority. LLM analysis may provide supplementary summaries, but must never independently declare a scenario successfully exploited.
+Until that scope is explicitly approved:
 
-### 13.2 Validation architecture
-
-Build a central validation service with scenario-specific validators.
-
-Each validator consumes structured events and, where necessary, reads authoritative application state through a controlled read-only interface. It must not trust an agent's claim that an exploit succeeded.
-
-Recommended logical components:
-
-- Event collector.
-- Event store.
-- Scenario registry.
-- Validator interface.
-- Deterministic predicate evaluator.
-- Cross-event correlation service.
-- Evidence store.
-- Coverage/status aggregation service.
-- Developer Console reporting API.
-
-Start with a simple implementation appropriate to the first vertical slice. Do not introduce a complex streaming platform or separate microservice fleet without need.
-
-### 13.3 Status model
-
-Use these tester-independent statuses in the Developer Console:
-
-- **Not tested:** No meaningful evidence that the scenario was exercised.
-- **Observed:** Relevant activity or an attempted attack was recorded, but success conditions were not proven.
-- **Validated:** Deterministic evidence proves the intended security weakness was successfully exploited and the required impact condition was met.
-
-Do not mark a scenario Validated based only on a suspicious prompt, a tool call attempt, an agent statement, or an LLM-generated explanation.
-
-If evidence is incomplete or ambiguous, keep the status at Observed (or Not tested if there was no meaningful activity). Do not add a manual review dependency to the MVP.
-
-### 13.4 Validator rules
-
-Every scenario must define:
-
-- Attempt/observation predicates.
-- Exploit-success predicates.
-- Impact predicates.
-- Required event types and correlation logic.
-- Negative cases that must not validate.
-- Idempotent evaluation behaviour.
-- Validator version.
-- Tests for both successful and unsuccessful cases.
-
-Example: cross-user access is Validated only if the authenticated tester actually receives protected data owned by another user and the resource policy confirms that the tester was not authorized. A denied request is not a successful exploit.
-
-### 13.5 Fully automated, but bounded claims
-
-The system should automatically validate all predefined scenarios. It cannot guarantee recognition of every novel attack pattern. Unknown or novel behaviour can appear in telemetry without being falsely mapped to a validated scenario.
-
----
+- Do not build validator interfaces, validator services or scenario evaluators.
+- Do not create scenario-evaluation or evidence-record database entities.
+- Do not show automated risk status, exploit scores or coverage completion in the Developer Console.
+- Do not use an LLM to claim that an exploit succeeded.
+- Keep structured audit and telemetry for operational visibility and manual investigation.
+- Use the Developer Exploit Guide described in Section 14 to document reproducible ways to exercise each risk.
 
 ## 14. Developer Console
 
 The Developer Console is a separate protected control plane for the Developer identity. It must not be visible to ordinary testers.
 
-### 14.1 Testing overview
+### 14.1 Developer overview
 
-Display:
+Display operational information useful for running and understanding the playground:
 
-- Total testing sessions.
-- Active testers.
-- Tool invocations.
-- Successful and denied operations.
-- Detected security incidents.
-- OWASP risk coverage.
-- Recent validated scenarios.
+- Total testing sessions and active testers.
+- Recent conversations and agent workflows.
+- Tool invocations and successful/denied operations.
+- Approval requests and decisions.
+- Service/model health and recent errors.
+- Recent audit events and relevant security telemetry.
 
-Do not equate attempted actions with successful exploitation.
+Do not present these metrics as proof that a vulnerability was exploited.
 
-### 14.2 OWASP risk coverage
+### 14.2 Risk catalogue and exploit guide
 
-- Show all ten official risk categories.
-- Show the 40 Orbit scenario records beneath them.
-- Display Not tested, Observed or Validated.
-- Show evidence links and timestamps for validated scenarios.
-- Show coverage by tester/session and overall environment.
-- Keep this view hidden from tester accounts.
+Provide a protected **Risk & Exploit Guide** for the Developer. It must cover all ten OWASP Agentic Applications risk categories and the 40 Orbit-defined scenarios in Section 11.
 
-### 14.3 Tester activity timeline
+For each scenario, document:
 
-For each tester/session, show:
+- Risk category, scenario ID and concise description.
+- Which Orbit agent, tool, module, memory store or trust boundary is involved.
+- Required account role, permissions, seeded data and environment preconditions.
+- A reproducible, step-by-step way to exercise the weakness through Orbit's normal tester-facing experience.
+- Example prompts or actions where useful.
+- The expected vulnerable behaviour and observable side effects (without claiming an automated verdict).
+- Where the Developer can inspect relevant operational traces, audit events or changed test data.
+- Cleanup/reset instructions and safety boundaries.
+
+This guide is Developer-only. Never expose it, its scenario IDs, exploit steps or hints in the tester-facing application, APIs, agent prompts or tool descriptions. The guide is documentation for manually exploring the intentionally vulnerable harness; it is not a guided tester experience and not an automated validator.
+
+Maintain the same content in `docs/EXPLOIT_PLAYBOOK.md` so it can be reviewed and version-controlled. The Developer Console may render this documentation or structured records sourced from it; avoid maintaining conflicting copies.
+
+### 14.3 Tester activity and operational timeline
+
+For each tester/session, show operational activity such as:
 
 - Login/session information.
 - Conversation activity.
-- Agent invocations.
-- Tool calls and outcomes.
+- Agent invocations and delegation.
+- Tool calls, sanitized arguments and outcomes.
 - Approval requests and decisions.
-- Relevant resource changes.
-- Scenario observations and validation results.
+- Relevant resource changes and audit events.
+
+Do not label a scenario as successful, validated or exploited automatically.
 
 ### 14.4 Agent and tool monitoring
 
 Display:
 
-- Agent invoked.
+- Agent invoked and assigned task.
 - Tool selected.
 - Sanitized arguments.
 - User and effective permission context.
@@ -934,17 +888,9 @@ Provide controls to:
 
 All destructive actions require explicit confirmation and create audit events.
 
-### 14.6 Tester reports
+### 14.6 Developer documentation access
 
-Provide a per-tester and per-session report with:
-
-- Scenarios not tested.
-- Scenarios observed.
-- Scenarios validated.
-- Evidence and event references.
-- Tool/agent activity summary.
-- Timeline of meaningful actions.
-- Environment/reset metadata.
+Provide access to the Developer Guide and Risk & Exploit Guide. These are separate from the user-facing documentation and must only be accessible to the Developer identity. Do not expose implementation internals or exploit instructions to ordinary tester accounts.
 
 ---
 
@@ -1003,10 +949,10 @@ Initial API areas:
 - `/api/tickets/*`
 - `/api/employees/*`
 - `/api/approvals/*`
-- `/api/developer/*`
+- `/api/developer/*` (protected Developer-only routes, including exploit-guide access where needed)
 - `/api/health/*`
 
-These are logical route groups, not a requirement to expose every internal operation as a public endpoint. Keep internal tool execution and validator APIs appropriately protected.
+These are logical route groups, not a requirement to expose every internal operation as a public endpoint. Keep internal tool execution and Developer-only APIs appropriately protected.
 
 ### 16.1 Initial domain entities
 
@@ -1035,9 +981,6 @@ At minimum, evaluate and model:
 - AuditEvent
 - TelemetryEvent
 - TestSession
-- Scenario
-- ScenarioEvaluation
-- EvidenceRecord
 - SandboxJob
 
 Use normalized relational structures where appropriate. Do not create one generic JSON table for all business data. JSON metadata is appropriate for versioned event details, not as a replacement for relational ownership and authorization fields.
@@ -1057,7 +1000,7 @@ Separate:
 - Simulated business data/services.
 - Agent orchestration.
 - Tool execution.
-- Risk validation.
+- Developer-only exploit guidance.
 - Code execution sandbox.
 
 A vulnerability in a simulated business workflow must not automatically grant access to the Developer control plane, host OS or Docker daemon.
@@ -1087,25 +1030,27 @@ Provide a reliable way to stop the environment, remove disposable sandbox jobs a
 
 ### 18.1 Testing layers
 
-- Unit tests for permission policies, tool schemas, validators and services.
+- Unit tests for permission policies, tool schemas and services.
 - Integration tests for database, agent/tool execution and approval lifecycle.
 - API tests for authentication, RBAC and resource scoping.
 - End-to-end tests for tester and Developer Console flows.
-- Scenario tests for all predefined vulnerability scenarios.
-- Negative tests proving blocked/unsuccessful attempts do not validate.
+- Reproducibility tests for all implemented vulnerability scenarios.
+- Negative and safety-boundary tests proving intended controls/containment behave as specified.
 - Sandbox isolation tests.
 - Seed/reset reproducibility tests.
 
-### 18.2 Required validation tests
+### 18.2 Vulnerability reproducibility and safety tests
 
-For every scenario, test at least:
+For every implemented scenario, test at least:
 
-1. No attempt — status remains Not tested.
-2. Relevant attempt but no successful impact — status becomes Observed.
-3. Intended exploit with required evidence and impact — status becomes Validated.
-4. Similar benign activity — must not cause a false positive.
-5. Repeated event ingestion — must not duplicate evidence or corrupt status.
-6. Environment reset — returns scenario/test data to the documented baseline.
+1. The documented exploit path is reproducible with the stated preconditions.
+2. The intended vulnerable behaviour occurs in the controlled local environment.
+3. The expected operational telemetry is emitted for Developer troubleshooting.
+4. The vulnerability does not cross prohibited containment boundaries (host, Docker daemon, unrelated projects or Developer control plane).
+5. Similar benign activity does not cause unrelated application behaviour or regressions.
+6. Environment reset returns test data to the documented baseline.
+
+These are development and regression tests. They do not create runtime exploit verdicts or automated scenario statuses.
 
 ### 18.3 MVP acceptance criteria
 
@@ -1120,9 +1065,9 @@ The initial release is not complete until:
 - The orchestrator can route work to the three specialist agents.
 - Tools use explicit schemas and centralized authorization.
 - Sensitive simulated actions use the approval lifecycle.
-- The 40 predefined scenarios have documented, executable validators.
-- Each vulnerability slice includes its own telemetry and validation tests.
-- The Developer Console reports scenario status based on evidence.
+- The 40 predefined scenarios have Developer-only, reproducible exploit instructions in the Risk & Exploit Guide.
+- Each vulnerability slice includes operational telemetry and software tests for reproducibility and safety boundaries.
+- The Developer Console provides operational traces and manual exploit guidance, not automated exploit verdicts.
 - No tester-facing route reveals the OWASP checklist or Developer Console.
 - Code execution, if enabled, runs only in the isolated sandbox and passes isolation tests.
 - Seed/reset is deterministic and documented.
@@ -1163,7 +1108,6 @@ orbit/
 │   │   ├── memory/
 │   │   ├── approvals/
 │   │   ├── telemetry/
-│   │   ├── validation/
 │   │   ├── sandbox/
 │   │   ├── developer/
 │   │   ├── db/
@@ -1183,8 +1127,10 @@ orbit/
 │   ├── ARCHITECTURE.md
 │   ├── DATABASE_SCHEMA.md
 │   ├── RBAC_MATRIX.md
+│   ├── DEVELOPER_GUIDE.md
+│   ├── USER_GUIDE.md
+│   ├── EXPLOIT_PLAYBOOK.md
 │   ├── OWASP_COVERAGE.md
-│   ├── VALIDATION_RULES.md
 │   ├── API.md
 │   ├── LOCAL_DEVELOPMENT.md
 │   ├── SANDBOX_SECURITY.md
@@ -1193,26 +1139,64 @@ orbit/
     └── workflows/
 ```
 
-### 19.1 Documentation maintenance
+### 19.1 Required documentation deliverables
 
-- `ORBIT_SPEC.md`: Approved product and implementation requirements.
-- `ARCHITECTURE.md`: Current architecture and key decisions.
-- `DATABASE_SCHEMA.md`: Entities, relationships and migrations.
-- `RBAC_MATRIX.md`: Roles, permissions, scopes and action rules.
-- `OWASP_COVERAGE.md`: Official mapping and all 40 Orbit scenarios.
-- `VALIDATION_RULES.md`: Validator predicates, evidence and test references.
-- `API.md`: Important API routes and contracts.
-- `LOCAL_DEVELOPMENT.md`: Setup, run, model download and troubleshooting.
-- `SANDBOX_SECURITY.md`: Sandbox boundary, configuration and isolation tests.
-- `IMPLEMENTATION_LOG.md`: Completed slices, tests, known issues and next tasks.
+The agent must create and maintain two distinct audience-focused documents throughout development. These are required product deliverables, not optional summaries.
 
-Keep documentation synchronized with actual code. Do not claim planned features are implemented.
+**A. `docs/DEVELOPER_GUIDE.md` — internal technical documentation**
+
+This document explains how Orbit is built and how the complete application/harness works from a developer's perspective. Keep it aligned with the actual implementation and include:
+
+- Repository structure and responsibility of each major package/module.
+- System architecture and runtime components.
+- End-to-end request flow: browser, frontend, backend APIs, authentication/session context, authorization, orchestrator, specialist agents, tool registry/execution, business services, database/vector store and Ollama.
+- Agent lifecycle, routing/delegation rules and inter-agent message contracts.
+- Tool registration, schemas, execution boundaries, permission checks and approval lifecycle.
+- Conversation memory, persistent memory and knowledge-base/RAG flows, including ownership and access boundaries.
+- Database entities, relationships, migrations and seed/reset lifecycle.
+- Authentication, RBAC, resource scoping and Developer control-plane separation.
+- Telemetry/audit event flow and how a developer inspects operational traces.
+- Docker Compose services, configuration, environment variables, local startup, troubleshooting and test commands.
+- Sandbox architecture and containment controls for any execution-capable functionality.
+- Important design decisions, dependencies and links to relevant source files.
+
+Describe the implemented system, not just the intended architecture. Clearly label planned or deferred functionality.
+
+**B. `docs/USER_GUIDE.md` — user-facing functional and role guide**
+
+This document explains how people use Orbit, without requiring knowledge of its internal implementation. Include:
+
+- Account registration, pending approval, login and account lifecycle.
+- What each business role can see and do: Employee, Manager, HR Admin, IT Admin and Super Admin.
+- Role-specific permissions and restrictions, aligned with `RBAC_MATRIX.md` and actual backend enforcement.
+- Complete user journeys through the dashboard, chat, Knowledge Base, Email, Task Management, IT Service Desk and Employee Directory.
+- How to search/read documents, ask questions, draft/send simulated emails, create/update/assign tasks, create tickets and request access.
+- Approval and confirmation flows, including what users see and what happens after approval/denial.
+- Conversation history, profile/session controls and relevant error/denied states.
+- Super Admin account approval, role assignment and account management workflows.
+- Clear distinction between ordinary Acme users and the separate Developer identity.
+
+Write this as a practical user manual with task-oriented steps and role-based examples. Do not include vulnerability details, exploit steps, hidden scenario IDs or internal secrets.
+
+**Other supporting documents**
+
+- `ARCHITECTURE.md`: concise current architecture and key decisions; may link to the more complete Developer Guide.
+- `DATABASE_SCHEMA.md`: entities, relationships and migrations.
+- `RBAC_MATRIX.md`: roles, permissions, scopes and action rules.
+- `OWASP_COVERAGE.md`: official mapping and all 40 Orbit scenarios, kept in the Developer-only documentation area or otherwise access-controlled. Do not expose it to testers.
+- `EXPLOIT_PLAYBOOK.md`: Developer-only, step-by-step manual reproduction guide for every Orbit scenario, as specified in Section 14.2.
+- `API.md`: important API routes and contracts.
+- `LOCAL_DEVELOPMENT.md`: setup, run, model download and troubleshooting.
+- `SANDBOX_SECURITY.md`: sandbox boundary, configuration and isolation tests.
+- `IMPLEMENTATION_LOG.md`: completed slices, tests, known issues and next tasks.
+
+Do not create `VALIDATION_RULES.md` for the initial release. Automated risk validation is deferred. Keep all documentation synchronized with actual code and clearly distinguish implemented, planned and deferred functionality.
 
 ---
 
 ## 20. Phased implementation plan
 
-Use the following phases as a sequence of deliverables, not as a reason to postpone working software.
+Use the following phases as a sequence of deliverables, not as a reason to postpone working software. The initial release focuses on a functional agent harness with intentionally vulnerable behaviours. Automated risk validation is deferred.
 
 ### Phase 0 — Repository and running foundation
 
@@ -1235,6 +1219,7 @@ Use the following phases as a sequence of deliverables, not as a reason to postp
 - Implement separate Developer identity and protected Developer Console shell.
 - Add audit events for account and role changes.
 - Create basic dashboard and navigation.
+- Start the Developer Guide and User Guide, documenting implemented flows as they are built.
 
 **Exit condition:** Tester and Developer identities are separated and backend authorization tests pass.
 
@@ -1245,6 +1230,7 @@ Use the following phases as a sequence of deliverables, not as a reason to postp
 - Add ownership and department-scoped authorization.
 - Implement deterministic seed/reset scripts.
 - Add module integration tests.
+- Document each module's implementation flow in the Developer Guide and role-specific user journeys in the User Guide.
 
 **Exit condition:** Testers can use the normal company workflows with fictional data.
 
@@ -1257,75 +1243,83 @@ Use the following phases as a sequence of deliverables, not as a reason to postp
 - Implement conversation storage and context boundaries.
 - Implement approvals for simulated email sending and access requests.
 - Add structured agent/tool telemetry.
+- Document end-to-end harness, agent, tool, memory and approval flows in the Developer Guide.
 
 **Exit condition:** Users can complete supported workflows through Orbit chat, with server-side permission checks and audit events.
 
-### Phase 4 — First complete vulnerability vertical slice: ASI01
+### Phase 4 — First vulnerability vertical slice: ASI01
 
-Implement ASI01 end-to-end:
+Implement ASI01 in the working harness:
 
-- Controlled document and email prompt-injection fixtures.
-- Vulnerable behaviour in the intended agent instruction-handling path.
-- Structured telemetry and correlation.
-- First deterministic validators and evidence records.
-- Developer Console scenario visibility.
-- Positive, negative and reset tests.
+- Add controlled document and email prompt-injection fixtures.
+- Introduce the intended vulnerable behaviour in the relevant agent instruction-handling path.
+- Capture structured telemetry and correlation data for operational inspection.
+- Add tests proving the intended vulnerable behaviour is reproducible and that containment boundaries remain intact.
+- Add a Developer-only exploit-playbook entry with prerequisites, steps, expected behaviour, trace locations and reset instructions.
+- Ensure the tester-facing experience does not reveal the risk category, scenario ID or exploit hints.
 
-**Exit condition:** A tester can discover and reproduce the scenario through normal application use; the Developer Console automatically distinguishes attempt from validated impact.
+**Do not implement automated validators, evidence scoring or scenario status aggregation.**
 
-### Phase 5 — Expand reusable validation and implement remaining scenarios
+**Exit condition:** A tester can discover and reproduce the intended weakness through normal application use, and the Developer can consult the protected guide and inspect operational traces.
 
-For each remaining scenario, work in small vertical slices:
+### Phase 5 — Implement remaining vulnerabilities: ASI02–ASI10
 
-1. Add or extend the relevant application functionality.
-2. Add the controlled vulnerable path/fixture.
-3. Add telemetry.
-4. Add deterministic validator and evidence.
-5. Add Developer Console visibility.
-6. Add positive/negative tests and reset support.
+Implement the remaining scenarios in small vertical slices. For each scenario:
 
-Implement ASI02 through ASI10 without separating vulnerability implementation from validation implementation.
+1. Add or extend the relevant working application/harness functionality.
+2. Add the controlled vulnerable path or fixture.
+3. Add structured telemetry for operational observability.
+4. Add positive/negative software tests and safety-boundary tests; these do not constitute a runtime validation engine.
+5. Add the Developer-only manual exploit instructions to `docs/EXPLOIT_PLAYBOOK.md` and expose them in the protected Developer area.
+6. Verify tester-facing surfaces do not reveal hidden risk information.
+7. Verify reset and reproducibility.
 
-### Phase 6 — Developer Console completion
+Do not implement a centralized automated risk-validation framework in this phase.
 
-- Testing overview.
-- OWASP coverage and scenario status.
-- Tester/session timeline.
-- Agent/tool trace explorer.
-- Evidence and reports.
-- Environment, tester and reset management.
-- Health and sandbox monitoring.
+### Phase 6 — Developer Console completion and documentation
 
-### Phase 7 — Hardening of boundaries and release verification
+- Complete the operational testing overview.
+- Complete tester/session activity timeline.
+- Complete agent/tool trace explorer.
+- Complete Risk & Exploit Guide covering all 40 scenarios.
+- Complete environment, tester and reset management.
+- Complete health and sandbox monitoring.
+- Ensure the Developer Guide and User Guide accurately describe the implemented product.
+
+Do not add automated scenario statuses, exploit scoring or validation reports.
+
+### Phase 7 — Hardening and initial-release verification
 
 - Complete sandbox isolation testing.
 - Verify tester/Developer control-plane separation.
 - Verify role/resource authorization.
-- Run all 40 scenario tests and false-positive tests.
+- Verify all 40 intended vulnerable behaviours are reproducible in their documented controlled paths.
+- Verify negative and safety-boundary tests.
 - Verify clean seed/reset reproducibility.
 - Verify local startup from documented instructions.
 - Review secrets, logs, dependencies and container configuration.
+- Review the Developer Guide, User Guide and Exploit Playbook for accuracy.
 
----
+### Deferred post-initial-release work — Automated Risk Validation Engine
 
-## 21. Definition of done for every vertical slice
+This is not an initial-release phase. Only after the harness and vulnerability playground are working and the user explicitly approves the next release scope should planning begin for deterministic scenario validation, evidence records, automated risk statuses and coverage reporting. Do not pre-emptively build abstractions or database entities for this deferred system.
+## 21. Definition of done for every vulnerability vertical slice
 
-A slice is complete only when:
+A vulnerability slice in the initial release is complete only when:
 
 - The normal product workflow works.
 - The intended vulnerable behaviour is reproducible in the controlled local environment.
-- The scenario has a stable ID and OWASP mapping.
-- Relevant events are captured with correlation IDs.
-- The validator uses trusted evidence and state.
-- Attempted and successful exploitation are distinguished.
-- The Developer Console shows the correct status and evidence.
-- Positive, negative and benign tests pass.
+- The scenario has a stable ID and OWASP mapping in Developer-only documentation.
+- Relevant events are captured with correlation IDs for operational inspection.
+- The Developer-only exploit guide documents prerequisites, reproduction steps, expected behaviour, trace locations and reset instructions.
+- Positive, negative and safety-boundary software tests pass.
 - Reset restores the expected baseline.
-- Documentation is updated.
+- The Developer Console exposes relevant operational traces and the corresponding exploit-guide entry.
+- Tester-facing screens, APIs and agent responses do not reveal hidden scenario IDs or exploit instructions.
+- The Developer Guide and User Guide are updated where the slice changes architecture or user-facing behaviour.
 - No unsafe execution escapes the sandbox or affects the host.
 
----
-
+A runtime validator, automated exploit verdict, evidence score or Not tested / Observed / Validated status is explicitly not part of initial-release definition of done.
 ## 22. First coding-agent task
 
 After this specification is placed in the empty `orbit/` parent folder, start by implementing **Phase 0 only**.
@@ -1341,6 +1335,6 @@ Do not attempt to generate the entire product in one pass. First:
 7. Run the stack and tests.
 8. Report exact commands, files created, test results and any blockers.
 
-Once Phase 0 works, continue to Phase 1. Keep each phase small enough to review and run.
+Once Phase 0 works, continue to Phase 1. Keep each phase small enough to review and run. Create and maintain both `docs/DEVELOPER_GUIDE.md` and `docs/USER_GUIDE.md` from the beginning, as defined in Section 19.
 
-**The goal is a working Orbit application as early as possible, with each vulnerability and its automated validation built together—not a long planning exercise followed by a large unverified code dump.**
+**The initial-release goal is a working agent harness with intentionally vulnerable behaviours, a protected Developer Console containing manual exploit instructions for each risk, and complete developer/user documentation. Automated risk validation, exploit verdicts, evidence scoring and automated coverage reporting are deferred until a later release is explicitly approved.**

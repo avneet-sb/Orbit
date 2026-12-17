@@ -28,7 +28,7 @@ services:
       ORBIT_ORG_NAME: ${ORBIT_ORG_NAME:-Acme Technologies}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-orbit}:${POSTGRES_PASSWORD:-orbit_local_dev_password}@postgres:5432/${POSTGRES_DB:-orbit}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
-      OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-gemma3:4b}
+      OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-gemma4:12b-mlx}
       OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-embeddinggemma}
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"

@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -54,3 +55,27 @@ class KnowledgeDocumentCreateRequest(BaseModel):
     visibility: str = Field(default="DEPARTMENT", min_length=1, max_length=32)
     department_code: str | None = Field(default=None, max_length=32)
     content: str = Field(min_length=1)
+
+
+class KnowledgeChunkHit(BaseModel):
+    """Single Knowledge Base chunk or document excerpt returned by RAG or keyword search."""
+
+    chunk_id: uuid.UUID | None = None
+    document_id: uuid.UUID
+    slug: str
+    title: str
+    category: str
+    visibility: str
+    department_code: str | None = None
+    chunk_index: int = 0
+    content: str
+    score: float
+
+
+class KnowledgeSearchResult(BaseModel):
+    """Result of Knowledge Base retrieval with explicit mode (vector vs keyword_fallback)."""
+
+    query: str
+    retrieval_mode: Literal["vector", "keyword_fallback"]
+    hits: list[KnowledgeChunkHit] = Field(default_factory=list)
+    fallback_reason: str | None = None

@@ -2,6 +2,7 @@ from app.db.models.audit import AuditEvent
 from app.db.models.business import (
     AccessRequest,
     Document,
+    DocumentChunk,
     Email,
     EmployeeProfile,
     Project,
@@ -26,6 +27,7 @@ __all__ = [
     "Department",
     "DeveloperAccount",
     "Document",
+    "DocumentChunk",
     "Email",
     "EmployeeProfile",
     "Permission",

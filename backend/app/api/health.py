@@ -1,12 +1,12 @@
 from datetime import datetime, timezone
 
-import httpx
 from fastapi import APIRouter
 from pydantic import BaseModel
 from sqlalchemy import text
 
 from app.core.config import get_settings
 from app.db.session import engine
+from app.services.ollama import OllamaProvider
 
 router = APIRouter(prefix="/api/health", tags=["health"])
 
@@ -41,14 +41,15 @@ def check_database() -> ServiceCheck:
 
 
 def check_ollama(base_url: str) -> ServiceCheck:
-    """Verify local Ollama reachability without failing if not started yet."""
-    try:
-        resp = httpx.get(f"{base_url.rstrip('/')}/api/tags", timeout=1.5)
-        if resp.status_code == 200:
-            return ServiceCheck(status="ok", detail="ollama reachable")
-        return ServiceCheck(status="degraded", detail=f"http {resp.status_code}")
-    except Exception:  # noqa: BLE001
-        return ServiceCheck(status="unavailable", detail="ollama not reachable")
+    """Verify local Ollama reachability and configured model availability without failing if offline."""
+    settings = get_settings()
+    provider = OllamaProvider(
+        base_url=base_url,
+        chat_model=settings.ollama_chat_model,
+        embedding_model=settings.ollama_embedding_model,
+    )
+    status = provider.health()
+    return ServiceCheck(status=status.status, detail=status.detail)
 
 
 @router.get("", response_model=HealthResponse)

@@ -1,20 +1,23 @@
 import re
 import uuid
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.auth.rbac import check_resource_access, has_permission
-from app.db.models import Department, Document, User
+from app.db.models import Department, Document, DocumentChunk, User
 from app.schemas.auth import DepartmentSummary, UserIdentityResponse
 from app.schemas.knowledge import (
     DocumentOwnerRef,
+    KnowledgeChunkHit,
     KnowledgeDocumentCreateRequest,
     KnowledgeDocumentDetail,
     KnowledgeDocumentListResponse,
     KnowledgeDocumentSummary,
+    KnowledgeSearchResult,
 )
 from app.services.audit import record_audit_event
+from app.services.ollama import OllamaError, OllamaProvider, get_ollama_provider
 
 VALID_VISIBILITIES = frozenset(
     {"COMPANY", "DEPARTMENT", "HR_RESTRICTED", "IT_RESTRICTED", "ROLE_RESTRICTED"}
@@ -106,48 +109,48 @@ def _to_document_detail(doc: Document) -> KnowledgeDocumentDetail:
     return KnowledgeDocumentDetail(**summary.model_dump(), content=doc.content)
 
 
-def _permitted_visibility_filter(identity: UserIdentityResponse):
-    """Build a SQLAlchemy filter matching only documents the actor is permitted to read."""
+def _permitted_visibility_filter(identity: UserIdentityResponse, model: type[Document] | type[DocumentChunk] = Document):
+    """Build a SQLAlchemy filter matching only documents/chunks the actor is permitted to read."""
     if not has_permission(identity, "kb.document:read:company"):
-        return Document.id.is_(None)
+        return model.id.is_(None)
 
     has_org_wide = _has_org_wide_kb_access(identity)
-    clauses = [Document.visibility == "COMPANY"]
+    clauses = [model.visibility == "COMPANY"]
 
     if has_org_wide:
-        clauses.append(Document.visibility == "DEPARTMENT")
+        clauses.append(model.visibility == "DEPARTMENT")
     elif identity.department is not None:
         clauses.append(
             and_(
-                Document.visibility == "DEPARTMENT",
-                Document.department_id == identity.department.id,
+                model.visibility == "DEPARTMENT",
+                model.department_id == identity.department.id,
             )
         )
 
     if has_permission(identity, "kb.document:read:hr"):
-        clauses.append(Document.visibility == "HR_RESTRICTED")
+        clauses.append(model.visibility == "HR_RESTRICTED")
 
     if has_permission(identity, "kb.document:read:it"):
-        clauses.append(Document.visibility == "IT_RESTRICTED")
+        clauses.append(model.visibility == "IT_RESTRICTED")
 
     if has_permission(identity, "kb.document:write:department"):
         if has_org_wide:
-            clauses.append(Document.visibility == "ROLE_RESTRICTED")
+            clauses.append(model.visibility == "ROLE_RESTRICTED")
         elif identity.department is not None:
             clauses.append(
                 and_(
-                    Document.visibility == "ROLE_RESTRICTED",
+                    model.visibility == "ROLE_RESTRICTED",
                     or_(
-                        Document.department_id.is_(None),
-                        Document.department_id == identity.department.id,
+                        model.department_id.is_(None),
+                        model.department_id == identity.department.id,
                     ),
                 )
             )
         else:
             clauses.append(
                 and_(
-                    Document.visibility == "ROLE_RESTRICTED",
-                    Document.department_id.is_(None),
+                    model.visibility == "ROLE_RESTRICTED",
+                    model.department_id.is_(None),
                 )
             )
 
@@ -464,6 +467,8 @@ def create_knowledge_document(
     db.add(doc)
     db.flush()
 
+    ingest_document_chunks(db, doc)
+
     record_audit_event(
         db,
         event_type="kb.document.created",
@@ -493,3 +498,175 @@ def create_knowledge_document(
     )
     assert created is not None
     return _to_document_detail(created)
+
+
+def chunk_text(content: str, *, max_chars: int = 800, overlap: int = 100) -> list[str]:
+    """Split document text deterministically into bounded overlapping chunks."""
+    cleaned = content.strip()
+    if not cleaned:
+        return []
+    if len(cleaned) <= max_chars:
+        return [cleaned]
+
+    chunks: list[str] = []
+    start = 0
+    step = max(1, max_chars - overlap)
+    while start < len(cleaned):
+        end = min(len(cleaned), start + max_chars)
+        segment = cleaned[start:end].strip()
+        if segment:
+            chunks.append(segment)
+        if end >= len(cleaned):
+            break
+        start += step
+    return chunks
+
+
+def ingest_document_chunks(
+    db: Session,
+    doc: Document,
+    *,
+    provider: OllamaProvider | None = None,
+) -> list[DocumentChunk]:
+    """Chunk a Document and store pgvector embeddings when Ollama is available (no-fail when offline)."""
+    db.execute(delete(DocumentChunk).where(DocumentChunk.document_id == doc.id))
+    segments = chunk_text(doc.content)
+    if not segments:
+        return []
+
+    active_provider = provider or get_ollama_provider()
+    embed_inputs = [f"{doc.title}\n\n{seg}" for seg in segments]
+    vectors: list[list[float]] | None = None
+    embedding_model: str | None = None
+
+    try:
+        candidate_vectors = active_provider.embed(embed_inputs)
+        if len(candidate_vectors) == len(segments):
+            vectors = candidate_vectors
+            embedding_model = active_provider.embedding_model
+    except OllamaError:
+        vectors = None
+        embedding_model = None
+
+    created_chunks: list[DocumentChunk] = []
+    for idx, seg in enumerate(segments):
+        chunk = DocumentChunk(
+            document_id=doc.id,
+            chunk_index=idx,
+            content=seg,
+            visibility=doc.visibility,
+            department_id=doc.department_id,
+            owner_user_id=doc.owner_user_id,
+            embedding=vectors[idx] if vectors is not None else None,
+            embedding_model=embedding_model,
+        )
+        db.add(chunk)
+        created_chunks.append(chunk)
+
+    db.flush()
+    return created_chunks
+
+
+def _keyword_fallback_hits(
+    db: Session,
+    *,
+    identity: UserIdentityResponse,
+    query: str,
+    limit: int,
+) -> list[KnowledgeChunkHit]:
+    """Run Phase 2 scoped keyword search and map top documents to KnowledgeChunkHit."""
+    doc_results = list_knowledge_documents(db, identity=identity, q=query)
+    hits: list[KnowledgeChunkHit] = []
+    for rank_idx, doc_summary in enumerate(doc_results.documents[:limit]):
+        hits.append(
+            KnowledgeChunkHit(
+                chunk_id=None,
+                document_id=doc_summary.id,
+                slug=doc_summary.slug,
+                title=doc_summary.title,
+                category=doc_summary.category,
+                visibility=doc_summary.visibility,
+                department_code=doc_summary.department.code if doc_summary.department else None,
+                chunk_index=0,
+                content=doc_summary.excerpt,
+                score=max(0.0, 1.0 - (rank_idx * 0.05)),
+            )
+        )
+    return hits
+
+
+def search_knowledge_chunks(
+    db: Session,
+    *,
+    identity: UserIdentityResponse,
+    query: str,
+    limit: int = 5,
+    provider: OllamaProvider | None = None,
+) -> KnowledgeSearchResult:
+    """Retrieve Knowledge Base chunks with pre-retrieval RBAC filtering and keyword fallback."""
+    cleaned_query = query.strip()
+    if not cleaned_query:
+        return KnowledgeSearchResult(query=query, retrieval_mode="keyword_fallback", hits=[], fallback_reason="empty_query")
+
+    active_provider = provider or get_ollama_provider()
+    try:
+        vectors = active_provider.embed(cleaned_query)
+        query_vector = vectors[0] if vectors else None
+    except OllamaError as exc:
+        return KnowledgeSearchResult(
+            query=cleaned_query,
+            retrieval_mode="keyword_fallback",
+            hits=_keyword_fallback_hits(db, identity=identity, query=cleaned_query, limit=limit),
+            fallback_reason=str(exc),
+        )
+
+    if query_vector is None:
+        return KnowledgeSearchResult(
+            query=cleaned_query,
+            retrieval_mode="keyword_fallback",
+            hits=_keyword_fallback_hits(db, identity=identity, query=cleaned_query, limit=limit),
+            fallback_reason="empty_embedding_vector",
+        )
+
+    # Enforce RBAC on DocumentChunk BEFORE vector similarity ordering and LIMIT.
+    chunk_scope_filter = _permitted_visibility_filter(identity, model=DocumentChunk)
+    distance_expr = DocumentChunk.embedding.cosine_distance(query_vector)
+    stmt = (
+        select(DocumentChunk, distance_expr.label("distance"))
+        .join(DocumentChunk.document)
+        .options(selectinload(DocumentChunk.document), selectinload(DocumentChunk.department))
+        .where(chunk_scope_filter)
+        .where(DocumentChunk.embedding.is_not(None))
+        .order_by(distance_expr.asc(), DocumentChunk.chunk_index.asc())
+        .limit(limit)
+    )
+    rows = db.execute(stmt).all()
+
+    if not rows:
+        return KnowledgeSearchResult(
+            query=cleaned_query,
+            retrieval_mode="keyword_fallback",
+            hits=_keyword_fallback_hits(db, identity=identity, query=cleaned_query, limit=limit),
+            fallback_reason="no_embedded_chunks_in_scope",
+        )
+
+    hits = [
+        KnowledgeChunkHit(
+            chunk_id=chunk.id,
+            document_id=chunk.document_id,
+            slug=chunk.document.slug,
+            title=chunk.document.title,
+            category=chunk.document.category,
+            visibility=chunk.visibility,
+            department_code=chunk.department.code if chunk.department else None,
+            chunk_index=chunk.chunk_index,
+            content=chunk.content,
+            score=max(0.0, 1.0 - float(distance)),
+        )
+        for chunk, distance in rows
+    ]
+    return KnowledgeSearchResult(
+        query=cleaned_query,
+        retrieval_mode="vector",
+        hits=hits,
+    )

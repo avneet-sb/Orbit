@@ -127,7 +127,23 @@ Environment variables (`ORBIT_BOOTSTRAP_ADMIN_*` and `ORBIT_BOOTSTRAP_DEV_*`) ar
   - Access request approvals/denials update local `AccessRequest` status only (no external provisioning) and emit `access_request.approved` / `access_request.denied` audit events.
 - **Frontend (`frontend/app/tickets/page.tsx`):** Tabbed IT Service Desk UI for Support Tickets and Simulated Access Requests, with submission forms, search/status/priority filters, and IT Admin triage/assignment/approval controls.
 
+### Local Ollama Provider & Knowledge Base RAG (Phase 3 Ticket 01)
+- **Local Ollama Setup & Model Pull:**
+  - Orbit uses local Ollama (`OLLAMA_BASE_URL`, default `http://host.docker.internal:11434` in Docker or `http://localhost:11434` on host) with `OLLAMA_CHAT_MODEL=gemma4:12b-mlx` and `OLLAMA_EMBEDDING_MODEL=embeddinggemma`.
+  - Pull the required local models before starting agent workflows:
+    ```bash
+    ollama pull gemma4:12b-mlx
+    ollama pull embeddinggemma
+    ```
+  - `/api/health` checks Ollama reachability and reports whether both configured models are installed (`ok`, `degraded`, or `unavailable`) without failing API startup when Ollama is offline.
+- **Provider Abstraction (`backend/app/services/ollama.py`, `backend/app/schemas/ollama.py`):**
+  - `OllamaProvider` wraps `/api/tags` (`health()`), `/api/chat` (`chat()` with native `tools` support and structured-JSON tool-call fallback), and `/api/embed` (`embed()`), raising typed `OllamaUnavailableError` / `OllamaModelNotFoundError` errors when offline or unpulled.
+- **RAG Architecture (`backend/app/db/models/business.py`, `backend/app/services/knowledge.py`):**
+  - `DocumentChunk` (`document_chunks` table, Alembic migration `3750d4bda23c_add_document_chunks_pgvector.py`) stores chunked text, `pgvector` `Vector(768)` embeddings, and inherited `visibility`, `department_id`, and `owner_user_id` metadata.
+  - `ingest_document_chunks` (called on document creation/upload and during `seed_acme_data`) chunks documents and stores embeddings when Ollama is available, or stores chunks with `embedding=NULL` when offline.
+  - `search_knowledge_chunks` applies `_permitted_visibility_filter(identity, model=DocumentChunk)` in SQL *before* `pgvector` cosine-distance ranking and `LIMIT`, and automatically falls back to Phase 2 scoped keyword search when Ollama is unavailable.
+
 ## 3. Planned & Deferred Functionality
 
-- **Planned (Phase 2–3):** Ollama provider, Orchestrator, specialist agents, tool registry, and approval workflows.
+- **Planned (Phase 3):** Central tool registry, Orchestrator, specialist agents, persistent memory, approval workflows, and Orbit Chat UI.
 - **Deferred (Post-Initial-Release):** Automated risk validation engine (`Scenario`, `ScenarioEvaluation`, `EvidenceRecord`).

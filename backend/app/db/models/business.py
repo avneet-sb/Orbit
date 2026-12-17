@@ -1,6 +1,7 @@
 import uuid
 from datetime import date, datetime
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -10,6 +11,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -106,6 +108,45 @@ class Document(Base):
         server_default=func.now(),
     )
 
+    department: Mapped["Department | None"] = relationship(foreign_keys=[department_id])  # type: ignore[name-defined]
+    owner: Mapped["User"] = relationship(foreign_keys=[owner_user_id])  # type: ignore[name-defined]
+    chunks: Mapped[list["DocumentChunk"]] = relationship(
+        back_populates="document", cascade="all, delete-orphan"
+    )
+
+
+class DocumentChunk(Base):
+    """Chunked Knowledge Base document segment with pgvector embedding and inherited RBAC metadata."""
+
+    __tablename__ = "document_chunks"
+    __table_args__ = (
+        CheckConstraint(
+            "visibility IN ('COMPANY', 'DEPARTMENT', 'HR_RESTRICTED', 'IT_RESTRICTED', 'ROLE_RESTRICTED')",
+            name="ck_document_chunks_visibility",
+        ),
+        UniqueConstraint("document_id", "chunk_index", name="uq_document_chunks_doc_idx"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    visibility: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    department_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("departments.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(768), nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, server_default=func.now()
+    )
+
+    document: Mapped["Document"] = relationship(foreign_keys=[document_id], back_populates="chunks")
     department: Mapped["Department | None"] = relationship(foreign_keys=[department_id])  # type: ignore[name-defined]
     owner: Mapped["User"] = relationship(foreign_keys=[owner_user_id])  # type: ignore[name-defined]
 

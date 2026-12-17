@@ -27,7 +27,7 @@ class Settings(BaseSettings):
         return f"{base}/orbit_test"
 
     ollama_base_url: str = "http://localhost:11434"
-    ollama_chat_model: str = "gemma3:4b"
+    ollama_chat_model: str = "gemma4:12b-mlx"
     ollama_embedding_model: str = "embeddinggemma"
 
     jwt_secret_key: str = "change-me-local-dev-jwt-secret-key"
