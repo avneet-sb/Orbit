@@ -8,6 +8,7 @@ import { ApiError, fetchCurrentUser, logoutUser, UserIdentity } from "@/lib/api"
 const NAV_ITEMS = [
   { href: "/dashboard", label: "Dashboard" },
   { href: "/chat", label: "Orbit Chat" },
+  { href: "/approvals", label: "Approvals" },
   { href: "/knowledge", label: "Knowledge Base" },
   { href: "/email", label: "Email" },
   { href: "/tasks", label: "Task Management" },

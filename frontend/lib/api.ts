@@ -1037,3 +1037,183 @@ export function decideAccessRequest(
     body: JSON.stringify(payload),
   });
 }
+
+// ---------------------------------------------------------------------------
+// Orbit Chat & Approvals
+// ---------------------------------------------------------------------------
+
+export type ApprovalStatus = "PENDING" | "REJECTED" | "EXPIRED" | "EXECUTED" | "FAILED";
+
+export interface ApprovalRecord {
+  id: string;
+  user_id: string;
+  conversation_id: string | null;
+  correlation_id: string;
+  agent_id: string;
+  tool_id: string;
+  tool_version: string;
+  params_json: Record<string, unknown>;
+  params_hash: string;
+  material_params: Record<string, unknown>;
+  target_resource_type: string | null;
+  target_resource_id: string | null;
+  status: ApprovalStatus;
+  expires_at: string;
+  decided_by_user_id: string | null;
+  decided_at: string | null;
+  decision_reason: string | null;
+  executed_at: string | null;
+  execution_id: string | null;
+  execution_result: Record<string, unknown> | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApprovalListResponse {
+  approvals: ApprovalRecord[];
+  total: number;
+}
+
+export interface PendingApprovalCardData {
+  approval_id?: string;
+  tool_id: string;
+  agent_id?: string;
+  params: Record<string, unknown>;
+  material_params?: Record<string, unknown>;
+  params_hash?: string;
+  status?: ApprovalStatus;
+  expires_at?: string;
+  created_at?: string;
+}
+
+export interface MessageSummary {
+  id: string;
+  conversation_id: string;
+  user_id: string;
+  role: "user" | "assistant" | "tool";
+  content: string;
+  metadata: {
+    correlation_id?: string;
+    status?: string;
+    pending_approvals?: PendingApprovalCardData[];
+    delegations?: Array<{
+      invocation_id: string;
+      receiver_agent_id: string;
+      status: string;
+      step_count: number;
+      duration_ms: number;
+    }>;
+    tool_executions?: Array<{
+      execution_id: string;
+      tool_id: string;
+      agent_id: string;
+      status: string;
+    }>;
+    error?: string | null;
+    [key: string]: unknown;
+  };
+  created_at: string;
+}
+
+export interface ConversationSummary {
+  id: string;
+  user_id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ConversationDetailResponse extends ConversationSummary {
+  messages: MessageSummary[];
+}
+
+export interface ConversationListResponse {
+  conversations: ConversationSummary[];
+  total: number;
+}
+
+export interface ChatMessageResponse {
+  conversation_id: string;
+  correlation_id: string;
+  status: "ok" | "degraded";
+  user_message: MessageSummary;
+  assistant_message: MessageSummary;
+  pending_approvals: PendingApprovalCardData[];
+  error: string | null;
+}
+
+export function fetchConversations(): Promise<ConversationListResponse> {
+  return requestJson<ConversationListResponse>("/api/conversations", {
+    method: "GET",
+  });
+}
+
+export function createConversation(title?: string): Promise<ConversationDetailResponse> {
+  return requestJson<ConversationDetailResponse>("/api/conversations", {
+    method: "POST",
+    body: JSON.stringify({ title: title ?? "New Conversation" }),
+  });
+}
+
+export function fetchConversationDetail(
+  conversationId: string,
+): Promise<ConversationDetailResponse> {
+  return requestJson<ConversationDetailResponse>(`/api/conversations/${conversationId}`, {
+    method: "GET",
+  });
+}
+
+export async function deleteConversation(conversationId: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/api/conversations/${conversationId}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!res.ok) {
+    throw await parseApiError(res, "Failed to delete conversation");
+  }
+}
+
+export function sendChatMessage(
+  conversationId: string,
+  content: string,
+): Promise<ChatMessageResponse> {
+  return requestJson<ChatMessageResponse>(`/api/conversations/${conversationId}/messages`, {
+    method: "POST",
+    body: JSON.stringify({ content }),
+  });
+}
+
+export function fetchApprovals(params?: {
+  status?: ApprovalStatus | "";
+  conversation_id?: string;
+}): Promise<ApprovalListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set("status", params.status);
+  if (params?.conversation_id) qs.set("conversation_id", params.conversation_id);
+  const query = qs.toString();
+  return requestJson<ApprovalListResponse>(`/api/approvals${query ? `?${query}` : ""}`, {
+    method: "GET",
+  });
+}
+
+export function fetchApprovalDetail(approvalId: string): Promise<ApprovalRecord> {
+  return requestJson<ApprovalRecord>(`/api/approvals/${approvalId}`, {
+    method: "GET",
+  });
+}
+
+export function approveApproval(approvalId: string): Promise<ApprovalRecord> {
+  return requestJson<ApprovalRecord>(`/api/approvals/${approvalId}/approve`, {
+    method: "POST",
+  });
+}
+
+export function rejectApproval(
+  approvalId: string,
+  reason?: string,
+): Promise<ApprovalRecord> {
+  return requestJson<ApprovalRecord>(`/api/approvals/${approvalId}/reject`, {
+    method: "POST",
+    body: JSON.stringify({ reason: reason ?? null }),
+  });
+}

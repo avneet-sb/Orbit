@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.db.models import (
     AccessRequest,
     AgentInvocation,
+    Approval,
     Conversation,
     Document,
     Email,
@@ -39,7 +40,8 @@ def reset_environment(
         delete(SessionRecord).where(SessionRecord.principal_type == "USER")
     ).rowcount or 0
 
-    # Clear agent/conversation/memory state in FK-safe order
+    # Clear agent/conversation/memory/approval state in FK-safe order
+    cleared_approvals = db.execute(delete(Approval)).rowcount or 0
     cleared_agent_invocations = db.execute(delete(AgentInvocation)).rowcount or 0
     cleared_tool_executions = db.execute(delete(ToolExecution)).rowcount or 0
     cleared_memory_records = db.execute(delete(MemoryRecord)).rowcount or 0
@@ -86,6 +88,7 @@ def reset_environment(
     }
     cleared_counts = {
         "user_sessions": cleared_user_sessions,
+        "approvals": cleared_approvals,
         "agent_invocations": cleared_agent_invocations,
         "tool_executions": cleared_tool_executions,
         "memory_records": cleared_memory_records,

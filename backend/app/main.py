@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.admin import router as admin_router
+from app.api.approvals import router as approvals_router
 from app.api.auth import router as auth_router
 from app.api.business import router as business_router
 from app.api.conversations import router as conversations_router
@@ -18,6 +19,11 @@ from app.api.tasks import router as tasks_router
 from app.api.tickets import router as tickets_router
 from app.core.config import get_settings
 from app.services.admin import AdminNotFoundError, AdminValidationError
+from app.services.approvals import (
+    ApprovalConflictError,
+    ApprovalForbiddenError,
+    ApprovalNotFoundError,
+)
 from app.services.conversations import (
     ConversationForbiddenError,
     ConversationNotFoundError,
@@ -80,6 +86,7 @@ app.include_router(auth_router)
 app.include_router(business_router)
 app.include_router(conversations_router)
 app.include_router(admin_router)
+app.include_router(approvals_router)
 app.include_router(developer_router)
 app.include_router(directory_router)
 app.include_router(email_router)
@@ -182,6 +189,21 @@ def memory_not_found_handler(_request: Request, exc: MemoryNotFoundError) -> JSO
 @app.exception_handler(MemoryForbiddenError)
 def memory_forbidden_handler(_request: Request, exc: MemoryForbiddenError) -> JSONResponse:
     return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"detail": str(exc)})
+
+
+@app.exception_handler(ApprovalNotFoundError)
+def approval_not_found_handler(_request: Request, exc: ApprovalNotFoundError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+
+
+@app.exception_handler(ApprovalForbiddenError)
+def approval_forbidden_handler(_request: Request, exc: ApprovalForbiddenError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"detail": str(exc)})
+
+
+@app.exception_handler(ApprovalConflictError)
+def approval_conflict_handler(_request: Request, exc: ApprovalConflictError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc)})
 
 
 @app.get("/")

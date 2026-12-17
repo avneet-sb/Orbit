@@ -48,6 +48,7 @@ from app.services import email as email_service
 from app.services import knowledge as knowledge_service
 from app.services import tasks as tasks_service
 from app.services import tickets as tickets_service
+from app.services.approvals import create_pending_approval
 from app.services.audit import record_audit_event
 
 KNOWLEDGE_AGENT = AgentContext(
@@ -224,7 +225,29 @@ class ToolRegistry:
 
         # Approval boundary for high-impact tools (send_email, request_access)
         if tool.requires_approval and not approval_granted:
-            pending_payload = {"tool_id": tool.tool_id, "params": normalized_input}
+            approval = create_pending_approval(
+                db,
+                user_id=identity.id,
+                conversation_id=conversation_id,
+                correlation_id=correlation_id,
+                agent_id=agent.agent_id,
+                tool_id=tool.tool_id,
+                tool_version=tool.version,
+                params=normalized_input,
+                effective_role=identity.roles[0] if identity.roles else None,
+                session_id=session_id,
+            )
+            pending_payload = {
+                "approval_id": str(approval.id),
+                "tool_id": tool.tool_id,
+                "agent_id": agent.agent_id,
+                "params": normalized_input,
+                "material_params": approval.material_params,
+                "params_hash": approval.params_hash,
+                "status": approval.status,
+                "expires_at": approval.expires_at.isoformat(),
+                "created_at": approval.created_at.isoformat(),
+            }
             return self._record_outcome(
                 db,
                 tool=tool,
