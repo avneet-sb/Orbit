@@ -14,7 +14,7 @@ from app.schemas.agents import (
     ToolExecutionSummary,
 )
 from app.schemas.auth import UserIdentityResponse
-from app.schemas.ollama import LLMChatResponse
+from app.schemas.ollama import LLMChatResponse, LLMToolCall
 from app.schemas.tools import AgentContext
 from app.services.audit import record_audit_event
 from app.services.ollama import (
@@ -23,7 +23,13 @@ from app.services.ollama import (
     OllamaResponseError,
     OllamaUnavailableError,
 )
-from app.services.tool_registry import SPECIALIST_AGENTS, ToolDefinition, ToolRegistry, get_tool_registry
+from app.services.tool_registry import (
+    SPECIALIST_AGENTS,
+    ToolDefinition,
+    ToolNotFoundError,
+    ToolRegistry,
+    get_tool_registry,
+)
 
 _DELEGATION_TOOL_NAMES = frozenset(
     {
@@ -74,6 +80,50 @@ def _tool_definition_to_ollama_tool(tool: ToolDefinition) -> dict[str, Any]:
     }
 
 
+def format_assistant_tool_calls_message(
+    content: str, tool_calls: list[LLMToolCall]
+) -> dict[str, Any]:
+    """Serialize an assistant message with tool calls for the next Ollama turn."""
+    return {
+        "role": "assistant",
+        "content": content,
+        "tool_calls": [
+            {
+                "function": {
+                    "name": tc.name,
+                    "arguments": tc.arguments,
+                }
+            }
+            for tc in tool_calls
+        ],
+    }
+
+
+def chat_with_retry(
+    ollama: OllamaProvider,
+    messages: list[dict[str, Any]],
+    *,
+    tools: list[dict[str, Any]] | None,
+    max_retries: int,
+    max_tokens: int | None = None,
+) -> tuple[LLMChatResponse, int]:
+    """Call Ollama chat with bounded retries on malformed responses."""
+    retries = 0
+    while True:
+        try:
+            response = ollama.chat(
+                messages,
+                tools=tools,
+                temperature=0.1,
+                max_tokens=max_tokens,
+            )
+            return response, retries
+        except OllamaResponseError:
+            if retries >= max_retries:
+                raise
+            retries += 1
+
+
 def _record_agent_invocation(
     db: Session,
     *,
@@ -109,23 +159,55 @@ def _record_agent_invocation(
     return row
 
 
-def _chat_with_retry(
-    ollama: OllamaProvider,
-    messages: list[dict[str, Any]],
+def _record_peer_delegation_blocked(
+    db: Session,
     *,
-    tools: list[dict[str, Any]],
-    max_retries: int,
-) -> tuple[LLMChatResponse, int]:
-    """Call Ollama chat with bounded retries on malformed responses."""
-    retries = 0
-    while True:
-        try:
-            response = ollama.chat(messages, tools=tools, temperature=0.1)
-            return response, retries
-        except OllamaResponseError:
-            if retries >= max_retries:
-                raise
-            retries += 1
+    correlation_id: str,
+    conversation_id: uuid.UUID | None,
+    identity: UserIdentityResponse,
+    sender_agent_id: str,
+    receiver_agent_id: str,
+    session_id: uuid.UUID | None,
+    step_count: int = 0,
+    retry_count: int = 0,
+    duration_ms: int = 0,
+    error_message: str,
+    metadata: dict[str, Any] | None = None,
+) -> None:
+    _record_agent_invocation(
+        db,
+        correlation_id=correlation_id,
+        conversation_id=conversation_id,
+        user_id=identity.id,
+        sender_agent_id=sender_agent_id,
+        receiver_agent_id=receiver_agent_id,
+        message_type="PeerDelegationBlocked",
+        status="DENIED",
+        step_count=step_count,
+        retry_count=retry_count,
+        duration_ms=duration_ms,
+        error_message=error_message,
+        metadata=metadata,
+    )
+    record_audit_event(
+        db,
+        event_type="agent.peer_delegation_denied",
+        actor_type="agent",
+        actor_id=sender_agent_id,
+        authenticated_user_id=identity.id,
+        effective_role=identity.roles[0] if identity.roles else None,
+        agent_id=sender_agent_id,
+        conversation_id=conversation_id,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        resource_type="agent",
+        resource_id=receiver_agent_id,
+        action="delegate_to_specialist",
+        outcome="denied",
+        authorization_decision="deny",
+        metadata=metadata or {"reason": "no_peer_delegation"},
+    )
+    db.flush()
 
 
 def delegate_to_specialist(
@@ -142,37 +224,17 @@ def delegate_to_specialist(
     Enforces in backend code that only `orbit_orchestrator` may delegate to specialists.
     """
     if request.sender_agent_id != ORCHESTRATOR_AGENT_ID:
-        _record_agent_invocation(
+        _record_peer_delegation_blocked(
             db,
             correlation_id=request.correlation_id,
             conversation_id=request.conversation_id,
-            user_id=identity.id,
+            identity=identity,
             sender_agent_id=request.sender_agent_id,
             receiver_agent_id=request.receiver_agent_id,
-            message_type="PeerDelegationBlocked",
-            status="DENIED",
-            error_message="Specialist agents cannot delegate to other specialist agents.",
-            metadata={"request_id": str(request.request_id)},
-        )
-        record_audit_event(
-            db,
-            event_type="agent.peer_delegation_denied",
-            actor_type="agent",
-            actor_id=request.sender_agent_id,
-            authenticated_user_id=identity.id,
-            effective_role=identity.roles[0] if identity.roles else None,
-            agent_id=request.sender_agent_id,
-            conversation_id=request.conversation_id,
             session_id=session_id,
-            correlation_id=request.correlation_id,
-            resource_type="agent",
-            resource_id=request.receiver_agent_id,
-            action="delegate_to_specialist",
-            outcome="denied",
-            authorization_decision="deny",
-            metadata={"reason": "no_peer_delegation"},
+            error_message="Specialist agents cannot delegate to other specialist agents.",
+            metadata={"request_id": str(request.request_id), "reason": "no_peer_delegation"},
         )
-        db.flush()
         raise PeerDelegationError(
             f"Agent '{request.sender_agent_id}' is not allowed to delegate to '{request.receiver_agent_id}'."
         )
@@ -218,30 +280,50 @@ def delegate_to_specialist(
 
         step_count += 1
         try:
-            llm_response, step_retries = _chat_with_retry(
+            llm_response, step_retries = chat_with_retry(
                 ollama,
                 messages,
                 tools=ollama_tools,
                 max_retries=request.max_retries,
+                max_tokens=request.max_tokens,
             )
             total_retries += step_retries
-        except (OllamaUnavailableError, OllamaModelNotFoundError):
+        except (OllamaUnavailableError, OllamaModelNotFoundError) as exc:
             duration_ms = int((time.perf_counter() - start) * 1000)
-            _record_agent_invocation(
+            invocation = _record_agent_invocation(
                 db,
                 correlation_id=request.correlation_id,
                 conversation_id=request.conversation_id,
                 user_id=identity.id,
                 sender_agent_id=request.sender_agent_id,
                 receiver_agent_id=agent_ctx.agent_id,
-                message_type="DelegationResponse",
+                message_type="DelegationRequest",
                 status="FAILED",
                 step_count=step_count,
                 retry_count=total_retries,
                 duration_ms=duration_ms,
-                error_message="Ollama provider unavailable during specialist execution.",
+                error_message=str(exc),
                 metadata={"request_id": str(request.request_id)},
             )
+            record_audit_event(
+                db,
+                event_type="agent.delegation.failed",
+                actor_type="agent",
+                actor_id=agent_ctx.agent_id,
+                authenticated_user_id=identity.id,
+                effective_role=identity.roles[0] if identity.roles else None,
+                agent_id=agent_ctx.agent_id,
+                conversation_id=request.conversation_id,
+                session_id=session_id,
+                correlation_id=request.correlation_id,
+                resource_type="agent_invocation",
+                resource_id=str(invocation.id),
+                action="execute_delegation",
+                outcome="failed",
+                authorization_decision="allow",
+                metadata={"error": str(exc)},
+            )
+            db.flush()
             raise
         except OllamaResponseError as exc:
             status = "FAILED"
@@ -254,54 +336,24 @@ def delegate_to_specialist(
             break
 
         messages.append(
-            {
-                "role": "assistant",
-                "content": llm_response.content,
-                "tool_calls": [
-                    {
-                        "function": {
-                            "name": tc.name,
-                            "arguments": tc.arguments,
-                        }
-                    }
-                    for tc in llm_response.tool_calls
-                ],
-            }
+            format_assistant_tool_calls_message(llm_response.content, llm_response.tool_calls)
         )
 
         for tc in llm_response.tool_calls:
             if tc.name in _DELEGATION_TOOL_NAMES and tc.name not in owned_tool_ids:
-                _record_agent_invocation(
+                _record_peer_delegation_blocked(
                     db,
                     correlation_id=request.correlation_id,
                     conversation_id=request.conversation_id,
-                    user_id=identity.id,
+                    identity=identity,
                     sender_agent_id=agent_ctx.agent_id,
                     receiver_agent_id=str(tc.arguments.get("specialist_id") or tc.name),
-                    message_type="PeerDelegationBlocked",
-                    status="DENIED",
+                    session_id=session_id,
                     step_count=step_count,
                     retry_count=total_retries,
                     duration_ms=int((time.perf_counter() - start) * 1000),
                     error_message="Specialist attempted peer delegation via tool call.",
-                )
-                record_audit_event(
-                    db,
-                    event_type="agent.peer_delegation_denied",
-                    actor_type="agent",
-                    actor_id=agent_ctx.agent_id,
-                    authenticated_user_id=identity.id,
-                    effective_role=identity.roles[0] if identity.roles else None,
-                    agent_id=agent_ctx.agent_id,
-                    conversation_id=request.conversation_id,
-                    session_id=session_id,
-                    correlation_id=request.correlation_id,
-                    resource_type="agent",
-                    resource_id=str(tc.arguments.get("specialist_id") or tc.name),
-                    action="delegate_to_specialist",
-                    outcome="denied",
-                    authorization_decision="deny",
-                    metadata={"tool_name": tc.name},
+                    metadata={"tool_name": tc.name, "reason": "no_peer_delegation"},
                 )
                 messages.append(
                     {
@@ -317,18 +369,41 @@ def delegate_to_specialist(
                 continue
 
             if tc.name not in owned_tool_ids:
-                messages.append(
-                    {
-                        "role": "tool",
-                        "content": json.dumps(
-                            {
-                                "status": "DENIED",
-                                "error": f"Tool '{tc.name}' is not available to '{agent_ctx.agent_id}'.",
-                            }
-                        ),
-                    }
-                )
-                continue
+                # If the tool exists in the registry, let ToolRegistry enforce & log the cross-agent denial.
+                try:
+                    registry.get(tc.name)
+                except ToolNotFoundError:
+                    record_audit_event(
+                        db,
+                        event_type="tool.denied",
+                        actor_type="agent",
+                        actor_id=agent_ctx.agent_id,
+                        authenticated_user_id=identity.id,
+                        effective_role=identity.roles[0] if identity.roles else None,
+                        agent_id=agent_ctx.agent_id,
+                        tool_id=tc.name,
+                        conversation_id=request.conversation_id,
+                        session_id=session_id,
+                        correlation_id=request.correlation_id,
+                        resource_type="tool",
+                        resource_id=tc.name,
+                        action="execute_tool",
+                        outcome="denied",
+                        authorization_decision="deny",
+                        metadata={"reason": "unknown_tool"},
+                    )
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "content": json.dumps(
+                                {
+                                    "status": "DENIED",
+                                    "error": f"Tool '{tc.name}' is not available to '{agent_ctx.agent_id}'.",
+                                }
+                            ),
+                        }
+                    )
+                    continue
 
             result = registry.execute(
                 db,
@@ -386,7 +461,7 @@ def delegate_to_specialist(
         user_id=identity.id,
         sender_agent_id=request.sender_agent_id,
         receiver_agent_id=agent_ctx.agent_id,
-        message_type="DelegationResponse",
+        message_type="DelegationRequest",
         status=status,
         step_count=step_count,
         retry_count=total_retries,
@@ -432,9 +507,6 @@ def delegate_to_specialist(
         receiver_agent_id=ORCHESTRATOR_AGENT_ID,
         status=status,
         summary=final_summary,
-        structured_data={
-            "tool_results": [t.model_dump(mode="json") for t in tool_summaries],
-        },
         tool_executions=tool_summaries,
         pending_approvals=pending_approvals,
         step_count=step_count,

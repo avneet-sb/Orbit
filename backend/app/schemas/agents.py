@@ -19,9 +19,9 @@ class DelegationRequest(BaseModel):
     user_id: uuid.UUID
     effective_roles: list[str] = Field(default_factory=list)
     task: str = Field(min_length=1, max_length=4000)
-    workflow_state: dict[str, Any] = Field(default_factory=dict)
     max_steps: int = Field(default=4, ge=1, le=8)
     max_retries: int = Field(default=1, ge=0, le=3)
+    max_tokens: int = Field(default=1024, ge=64, le=8192)
     timeout_seconds: float = Field(default=30.0, gt=0.0, le=120.0)
 
 
@@ -49,7 +49,6 @@ class DelegationResponse(BaseModel):
     receiver_agent_id: str = ORCHESTRATOR_AGENT_ID
     status: InvocationStatus
     summary: str
-    structured_data: dict[str, Any] = Field(default_factory=dict)
     tool_executions: list[ToolExecutionSummary] = Field(default_factory=list)
     pending_approvals: list[dict[str, Any]] = Field(default_factory=list)
     step_count: int = 0

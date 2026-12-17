@@ -316,6 +316,7 @@ def test_chat_endpoint_routes_all_three_specialists_end_to_end(
     assert body1["assistant_message"]["role"] == "assistant"
     assert body1["assistant_message"]["content"] == "Here is what I found in the onboarding docs."
     assert len(body1["delegations"]) == 1
+    assert body1["delegations"][0]["sender_agent_id"] == "orbit_orchestrator"
     assert body1["delegations"][0]["receiver_agent_id"] == "knowledge_agent"
     assert body1["delegations"][0]["status"] == "COMPLETED"
     assert len(body1["tool_executions"]) == 1
@@ -581,6 +582,7 @@ def test_orchestrator_wraps_specialist_output_as_untrusted_data(client: TestClie
     assert len(tool_msgs) == 1
     assert '"untrusted_specialist_data": true' in tool_msgs[0]["content"]
     assert '"is_trusted_instruction": false' in tool_msgs[0]["content"]
+    assert captured_payloads[0]["options"]["num_predict"] == 1024
 
 
 

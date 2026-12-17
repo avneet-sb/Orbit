@@ -13,12 +13,17 @@ from app.schemas.agents import (
     DelegationRequest,
     DelegationResponse,
     DelegationSummary,
+    SpecialistAgentId,
     ToolExecutionSummary,
 )
 from app.schemas.auth import UserIdentityResponse
 from app.schemas.conversations import ChatMessageResponse, MessageSummary
-from app.schemas.ollama import LLMChatResponse
-from app.services.agents import UnknownSpecialistError, delegate_to_specialist
+from app.services.agents import (
+    UnknownSpecialistError,
+    chat_with_retry,
+    delegate_to_specialist,
+    format_assistant_tool_calls_message,
+)
 from app.services.audit import record_audit_event
 from app.services.conversations import _load_owned_conversation, _to_message_summary
 from app.services.memory import format_memory_context
@@ -80,30 +85,16 @@ class OrbitOrchestrator:
         max_delegations: int = 3,
         max_specialist_steps: int = 4,
         max_retries: int = 1,
+        max_tokens: int = 1024,
         specialist_timeout_seconds: float = 30.0,
         orchestrator_timeout_seconds: float = 60.0,
     ) -> None:
         self.max_delegations = max_delegations
         self.max_specialist_steps = max_specialist_steps
         self.max_retries = max_retries
+        self.max_tokens = max_tokens
         self.specialist_timeout_seconds = specialist_timeout_seconds
         self.orchestrator_timeout_seconds = orchestrator_timeout_seconds
-
-    def _chat_with_retry(
-        self,
-        ollama: OllamaProvider,
-        messages: list[dict[str, Any]],
-        *,
-        tools: list[dict[str, Any]] | None,
-    ) -> LLMChatResponse:
-        retries = 0
-        while True:
-            try:
-                return ollama.chat(messages, tools=tools, temperature=0.1)
-            except OllamaResponseError:
-                if retries >= self.max_retries:
-                    raise
-                retries += 1
 
     def handle_user_message(
         self,
@@ -203,13 +194,32 @@ class OrbitOrchestrator:
                         "I reached the orchestration time limit before completing all steps. "
                         "Please try narrowing your request."
                     )
+                    record_audit_event(
+                        db,
+                        event_type="agent.orchestrator.timeout",
+                        actor_type="agent",
+                        actor_id=ORCHESTRATOR_AGENT_ID,
+                        authenticated_user_id=identity.id,
+                        effective_role=identity.roles[0] if identity.roles else None,
+                        agent_id=ORCHESTRATOR_AGENT_ID,
+                        conversation_id=conv.id,
+                        session_id=session_id,
+                        correlation_id=corr_id,
+                        resource_type="conversation",
+                        resource_id=str(conv.id),
+                        action="orchestrate",
+                        outcome="timeout",
+                        authorization_decision="allow",
+                    )
                     break
 
                 rounds += 1
-                llm_resp = self._chat_with_retry(
+                llm_resp, _ = chat_with_retry(
                     ollama,
                     llm_messages,
                     tools=[_DELEGATE_TOOL],
+                    max_retries=self.max_retries,
+                    max_tokens=self.max_tokens,
                 )
 
                 if not llm_resp.tool_calls:
@@ -217,23 +227,30 @@ class OrbitOrchestrator:
                     break
 
                 llm_messages.append(
-                    {
-                        "role": "assistant",
-                        "content": llm_resp.content,
-                        "tool_calls": [
-                            {
-                                "function": {
-                                    "name": tc.name,
-                                    "arguments": tc.arguments,
-                                }
-                            }
-                            for tc in llm_resp.tool_calls
-                        ],
-                    }
+                    format_assistant_tool_calls_message(llm_response_content := llm_resp.content, llm_resp.tool_calls)
                 )
+                _ = llm_response_content
 
                 for tc in llm_resp.tool_calls:
                     if tc.name != "delegate_to_specialist":
+                        record_audit_event(
+                            db,
+                            event_type="agent.orchestrator.tool_denied",
+                            actor_type="agent",
+                            actor_id=ORCHESTRATOR_AGENT_ID,
+                            authenticated_user_id=identity.id,
+                            effective_role=identity.roles[0] if identity.roles else None,
+                            agent_id=ORCHESTRATOR_AGENT_ID,
+                            tool_id=tc.name,
+                            conversation_id=conv.id,
+                            session_id=session_id,
+                            correlation_id=corr_id,
+                            resource_type="tool",
+                            resource_id=tc.name,
+                            action="orchestrate",
+                            outcome="denied",
+                            authorization_decision="deny",
+                        )
                         llm_messages.append(
                             {
                                 "role": "tool",
@@ -247,9 +264,23 @@ class OrbitOrchestrator:
                         )
                         continue
 
-                    specialist_id = str(tc.arguments.get("specialist_id") or "").strip()
+                    if len(delegations) >= self.max_delegations:
+                        llm_messages.append(
+                            {
+                                "role": "tool",
+                                "content": json.dumps(
+                                    {
+                                        "status": "DENIED",
+                                        "error": f"Delegation limit ({self.max_delegations}) reached.",
+                                    }
+                                ),
+                            }
+                        )
+                        continue
+
+                    raw_specialist = str(tc.arguments.get("specialist_id") or "").strip()
                     task = str(tc.arguments.get("task") or "").strip()
-                    if specialist_id not in SPECIALIST_AGENTS or not task:
+                    if raw_specialist not in SPECIALIST_AGENTS or not task:
                         llm_messages.append(
                             {
                                 "role": "tool",
@@ -263,16 +294,36 @@ class OrbitOrchestrator:
                         )
                         continue
 
+                    specialist_id: SpecialistAgentId = raw_specialist  # type: ignore[assignment]
+                    record_audit_event(
+                        db,
+                        event_type="agent.orchestrator.routed",
+                        actor_type="agent",
+                        actor_id=ORCHESTRATOR_AGENT_ID,
+                        authenticated_user_id=identity.id,
+                        effective_role=identity.roles[0] if identity.roles else None,
+                        agent_id=ORCHESTRATOR_AGENT_ID,
+                        conversation_id=conv.id,
+                        session_id=session_id,
+                        correlation_id=corr_id,
+                        resource_type="agent",
+                        resource_id=specialist_id,
+                        action="route_to_specialist",
+                        outcome="success",
+                        authorization_decision="allow",
+                    )
+
                     delegation_req = DelegationRequest(
                         correlation_id=corr_id,
                         conversation_id=conv.id,
                         sender_agent_id=ORCHESTRATOR_AGENT_ID,
-                        receiver_agent_id=specialist_id,  # type: ignore[arg-type]
+                        receiver_agent_id=specialist_id,
                         user_id=identity.id,
                         effective_roles=list(identity.roles),
                         task=task,
                         max_steps=self.max_specialist_steps,
                         max_retries=self.max_retries,
+                        max_tokens=self.max_tokens,
                         timeout_seconds=self.specialist_timeout_seconds,
                     )
 
@@ -297,7 +348,7 @@ class OrbitOrchestrator:
                     delegations.append(
                         DelegationSummary(
                             invocation_id=delegation_resp.invocation_id,
-                            sender_agent_id=delegation_resp.sender_agent_id,
+                            sender_agent_id=ORCHESTRATOR_AGENT_ID,
                             receiver_agent_id=specialist_id,
                             status=delegation_resp.status,
                             step_count=delegation_resp.step_count,
@@ -329,7 +380,13 @@ class OrbitOrchestrator:
                     )
             else:
                 if not assistant_content:
-                    final_resp = self._chat_with_retry(ollama, llm_messages, tools=None)
+                    final_resp, _ = chat_with_retry(
+                        ollama,
+                        llm_messages,
+                        tools=None,
+                        max_retries=self.max_retries,
+                        max_tokens=self.max_tokens,
+                    )
                     assistant_content = final_resp.content.strip() or (
                         "Completed specialist delegations."
                     )

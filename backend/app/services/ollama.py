@@ -224,6 +224,7 @@ class OllamaProvider:
         *,
         tools: list[dict[str, Any]] | None = None,
         temperature: float | None = None,
+        max_tokens: int | None = None,
         format: str | dict[str, Any] | None = None,
     ) -> LLMChatResponse:
         """Send a non-streaming /api/chat request with native tools and structured-JSON fallback."""
@@ -234,8 +235,13 @@ class OllamaProvider:
         }
         if tools:
             payload["tools"] = tools
+        options: dict[str, Any] = {}
         if temperature is not None:
-            payload["options"] = {"temperature": temperature}
+            options["temperature"] = temperature
+        if max_tokens is not None:
+            options["num_predict"] = max_tokens
+        if options:
+            payload["options"] = options
         if format is not None:
             payload["format"] = format
 
