@@ -80,3 +80,29 @@ def test_business_tables_have_is_seeded_and_ownership_columns(db_engine: Engine)
     for table_name, expected_cols in required_by_table.items():
         cols = {col["name"] for col in inspector.get_columns(table_name)}
         assert expected_cols.issubset(cols), f"Missing columns in {table_name}: {expected_cols - cols}"
+
+
+def test_tool_executions_table_exists_with_telemetry_columns(db_engine: Engine) -> None:
+    inspector = inspect(db_engine)
+    assert "tool_executions" in set(inspector.get_table_names())
+    cols = {col["name"] for col in inspector.get_columns("tool_executions")}
+    required_cols = {
+        "id",
+        "correlation_id",
+        "conversation_id",
+        "agent_id",
+        "user_id",
+        "tool_id",
+        "tool_version",
+        "status",
+        "authorization_decision",
+        "denial_reason",
+        "side_effect_class",
+        "requires_approval",
+        "input_payload",
+        "output_payload",
+        "error_message",
+        "duration_ms",
+        "created_at",
+    }
+    assert required_cols.issubset(cols)

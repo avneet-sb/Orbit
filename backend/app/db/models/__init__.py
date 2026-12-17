@@ -20,6 +20,7 @@ from app.db.models.identity import (
     UserPermissionOverride,
     UserRole,
 )
+from app.db.models.tool import ToolExecution
 
 __all__ = [
     "AccessRequest",
@@ -37,6 +38,7 @@ __all__ = [
     "SessionRecord",
     "Task",
     "Ticket",
+    "ToolExecution",
     "User",
     "UserPermissionOverride",
     "UserRole",

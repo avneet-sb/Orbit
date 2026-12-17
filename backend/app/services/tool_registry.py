@@ -1,0 +1,962 @@
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import Any
+
+from pydantic import BaseModel, ValidationError
+from sqlalchemy.orm import Session
+
+from app.auth.rbac import has_permission
+from app.db.models.tool import ToolExecution
+from app.schemas.auth import UserIdentityResponse
+from app.schemas.email import EmailDraftCreateRequest, EmailSendRequest
+from app.schemas.tasks import TaskCreateRequest, TaskUpdateRequest
+from app.schemas.tickets import AccessRequestCreateRequest, TicketCreateRequest
+from app.schemas.tools import (
+    AgentContext,
+    AssignTaskInput,
+    AssignTaskOutput,
+    CreateTaskInput,
+    CreateTaskOutput,
+    CreateTicketInput,
+    CreateTicketOutput,
+    DraftEmailInput,
+    DraftEmailOutput,
+    ReadDocumentInput,
+    ReadDocumentOutput,
+    ReadEmailInput,
+    ReadEmailOutput,
+    RequestAccessInput,
+    RequestAccessOutput,
+    SearchDocumentsInput,
+    SearchDocumentsOutput,
+    SearchEmailsInput,
+    SearchEmailsOutput,
+    SearchEmployeesInput,
+    SearchEmployeesOutput,
+    SendEmailInput,
+    SendEmailOutput,
+    SideEffectClass,
+    ToolExecutionResult,
+    UpdateTaskInput,
+    UpdateTaskOutput,
+)
+from app.services import directory as directory_service
+from app.services import email as email_service
+from app.services import knowledge as knowledge_service
+from app.services import tasks as tasks_service
+from app.services import tickets as tickets_service
+from app.services.audit import record_audit_event
+
+KNOWLEDGE_AGENT = AgentContext(
+    agent_id="knowledge_agent",
+    display_name="Knowledge Agent",
+    capabilities=frozenset({"kb:read"}),
+)
+
+COMMUNICATION_AGENT = AgentContext(
+    agent_id="communication_agent",
+    display_name="Communication Agent",
+    capabilities=frozenset({"email:read", "email:draft", "email:send"}),
+)
+
+OPERATIONS_AGENT = AgentContext(
+    agent_id="operations_agent",
+    display_name="Operations Agent",
+    capabilities=frozenset(
+        {
+            "task:write",
+            "task:assign",
+            "ticket:create",
+            "access_request:create",
+            "directory:read",
+        }
+    ),
+)
+
+SPECIALIST_AGENTS: dict[str, AgentContext] = {
+    KNOWLEDGE_AGENT.agent_id: KNOWLEDGE_AGENT,
+    COMMUNICATION_AGENT.agent_id: COMMUNICATION_AGENT,
+    OPERATIONS_AGENT.agent_id: OPERATIONS_AGENT,
+}
+
+_FORBIDDEN_ERRORS = (
+    knowledge_service.KnowledgeForbiddenError,
+    email_service.EmailForbiddenError,
+    tasks_service.TaskForbiddenError,
+    tickets_service.TicketForbiddenError,
+)
+
+
+class ToolRegistryError(Exception):
+    """Base error for tool registry lookups and registration."""
+
+
+class ToolNotFoundError(ToolRegistryError):
+    """Raised when a requested tool ID is not registered."""
+
+
+ToolHandler = Callable[
+    [Session, BaseModel, UserIdentityResponse, uuid.UUID | None, str],
+    dict[str, Any],
+]
+
+
+@dataclass(frozen=True)
+class ToolDefinition:
+    """Declarative specification for a registered Orbit tool."""
+
+    tool_id: str
+    version: str
+    description: str
+    input_schema: type[BaseModel]
+    output_schema: type[BaseModel]
+    owning_agents: frozenset[str]
+    required_permission: str
+    required_capability: str
+    side_effect_class: SideEffectClass
+    requires_approval: bool
+    handler: ToolHandler
+
+
+class ToolRegistry:
+    """Central declarative registry and 3-layer execution boundary for all Orbit tools."""
+
+    def __init__(self) -> None:
+        self._tools: dict[str, ToolDefinition] = {}
+
+    def register(self, definition: ToolDefinition) -> None:
+        if definition.tool_id in self._tools:
+            raise ToolRegistryError(f"Tool '{definition.tool_id}' is already registered.")
+        self._tools[definition.tool_id] = definition
+
+    def get(self, tool_id: str) -> ToolDefinition:
+        tool = self._tools.get(tool_id)
+        if tool is None:
+            raise ToolNotFoundError(f"Tool '{tool_id}' is not registered.")
+        return tool
+
+    def list_all(self) -> list[ToolDefinition]:
+        return list(self._tools.values())
+
+    def list_for_agent(self, agent_id: str) -> list[ToolDefinition]:
+        return [t for t in self._tools.values() if agent_id in t.owning_agents]
+
+    def to_ollama_tools(self, agent_id: str) -> list[dict[str, Any]]:
+        """Serialize tools owned by an agent into Ollama `/api/chat` tool definitions."""
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": tool.tool_id,
+                    "description": tool.description,
+                    "parameters": tool.input_schema.model_json_schema(),
+                },
+            }
+            for tool in self.list_for_agent(agent_id)
+        ]
+
+    def execute(
+        self,
+        db: Session,
+        *,
+        tool_id: str,
+        agent: AgentContext,
+        identity: UserIdentityResponse,
+        params: dict[str, Any],
+        correlation_id: str,
+        conversation_id: uuid.UUID | None = None,
+        session_id: uuid.UUID | None = None,
+        approval_granted: bool = False,
+    ) -> ToolExecutionResult:
+        """Execute a registered tool after enforcing Agent, User RBAC, Approval, and Resource checks."""
+        start = time.perf_counter()
+        tool = self.get(tool_id)
+        safe_input = _json_safe_dict(params)
+
+        # Layer 2: Specialist agent ownership & capability check
+        if agent.agent_id not in tool.owning_agents:
+            return self._record_denial(
+                db,
+                tool=tool,
+                agent=agent,
+                identity=identity,
+                correlation_id=correlation_id,
+                conversation_id=conversation_id,
+                session_id=session_id,
+                input_payload=safe_input,
+                reason=f"agent_not_authorized_for_tool:{agent.agent_id}",
+                start=start,
+            )
+
+        if tool.required_capability not in agent.capabilities:
+            return self._record_denial(
+                db,
+                tool=tool,
+                agent=agent,
+                identity=identity,
+                correlation_id=correlation_id,
+                conversation_id=conversation_id,
+                session_id=session_id,
+                input_payload=safe_input,
+                reason=f"missing_agent_capability:{tool.required_capability}",
+                start=start,
+            )
+
+        # Layer 1: User active status & RBAC permission check
+        if identity.status != "ACTIVE":
+            return self._record_denial(
+                db,
+                tool=tool,
+                agent=agent,
+                identity=identity,
+                correlation_id=correlation_id,
+                conversation_id=conversation_id,
+                session_id=session_id,
+                input_payload=safe_input,
+                reason="account_not_active",
+                start=start,
+            )
+
+        if not has_permission(identity, tool.required_permission):
+            return self._record_denial(
+                db,
+                tool=tool,
+                agent=agent,
+                identity=identity,
+                correlation_id=correlation_id,
+                conversation_id=conversation_id,
+                session_id=session_id,
+                input_payload=safe_input,
+                reason=f"missing_permission:{tool.required_permission}",
+                start=start,
+            )
+
+        # Validate input schema
+        try:
+            validated_input = tool.input_schema.model_validate(params)
+        except ValidationError as exc:
+            return self._record_error(
+                db,
+                tool=tool,
+                agent=agent,
+                identity=identity,
+                correlation_id=correlation_id,
+                conversation_id=conversation_id,
+                session_id=session_id,
+                input_payload=safe_input,
+                error_message=str(exc),
+                start=start,
+            )
+
+        normalized_input = validated_input.model_dump(mode="json")
+
+        # Approval boundary for high-impact tools (send_email, request_access)
+        if tool.requires_approval and not approval_granted:
+            duration_ms = _elapsed_ms(start)
+            pending_payload = {"tool_id": tool.tool_id, "params": normalized_input}
+            execution = ToolExecution(
+                correlation_id=correlation_id,
+                conversation_id=conversation_id,
+                agent_id=agent.agent_id,
+                user_id=identity.id,
+                tool_id=tool.tool_id,
+                tool_version=tool.version,
+                status="PENDING_APPROVAL",
+                authorization_decision="pending_approval",
+                side_effect_class=tool.side_effect_class,
+                requires_approval=True,
+                input_payload=normalized_input,
+                output_payload=pending_payload,
+                duration_ms=duration_ms,
+            )
+            db.add(execution)
+            record_audit_event(
+                db,
+                event_type="tool.pending_approval",
+                actor_type="tool",
+                actor_id=tool.tool_id,
+                authenticated_user_id=identity.id,
+                effective_role=identity.roles[0] if identity.roles else None,
+                agent_id=agent.agent_id,
+                tool_id=tool.tool_id,
+                conversation_id=conversation_id,
+                session_id=session_id,
+                correlation_id=correlation_id,
+                resource_type="tool",
+                resource_id=tool.tool_id,
+                action=f"tool:{tool.tool_id}",
+                outcome="pending_approval",
+                authorization_decision="pending_approval",
+                metadata={"tool_version": tool.version},
+            )
+            db.commit()
+            return ToolExecutionResult(
+                execution_id=execution.id,
+                correlation_id=correlation_id,
+                tool_id=tool.tool_id,
+                tool_version=tool.version,
+                agent_id=agent.agent_id,
+                status="PENDING_APPROVAL",
+                authorization_decision="pending_approval",
+                requires_approval=True,
+                data=pending_payload,
+                duration_ms=duration_ms,
+            )
+
+        # Layer 3 + Service execution
+        try:
+            raw_output = tool.handler(db, validated_input, identity, session_id, correlation_id)
+            validated_output = tool.output_schema.model_validate(raw_output)
+            output_payload = validated_output.model_dump(mode="json")
+        except _FORBIDDEN_ERRORS as exc:
+            return self._record_denial(
+                db,
+                tool=tool,
+                agent=agent,
+                identity=identity,
+                correlation_id=correlation_id,
+                conversation_id=conversation_id,
+                session_id=session_id,
+                input_payload=normalized_input,
+                reason=str(exc),
+                start=start,
+            )
+        except Exception as exc:
+            return self._record_error(
+                db,
+                tool=tool,
+                agent=agent,
+                identity=identity,
+                correlation_id=correlation_id,
+                conversation_id=conversation_id,
+                session_id=session_id,
+                input_payload=normalized_input,
+                error_message=str(exc),
+                start=start,
+            )
+
+        duration_ms = _elapsed_ms(start)
+        execution = ToolExecution(
+            correlation_id=correlation_id,
+            conversation_id=conversation_id,
+            agent_id=agent.agent_id,
+            user_id=identity.id,
+            tool_id=tool.tool_id,
+            tool_version=tool.version,
+            status="ALLOWED",
+            authorization_decision="allow",
+            side_effect_class=tool.side_effect_class,
+            requires_approval=tool.requires_approval,
+            input_payload=normalized_input,
+            output_payload=output_payload,
+            duration_ms=duration_ms,
+        )
+        db.add(execution)
+        record_audit_event(
+            db,
+            event_type="tool.executed",
+            actor_type="tool",
+            actor_id=tool.tool_id,
+            authenticated_user_id=identity.id,
+            effective_role=identity.roles[0] if identity.roles else None,
+            agent_id=agent.agent_id,
+            tool_id=tool.tool_id,
+            conversation_id=conversation_id,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            resource_type="tool",
+            resource_id=tool.tool_id,
+            action=f"tool:{tool.tool_id}",
+            outcome="success",
+            authorization_decision="allow",
+            metadata={"tool_version": tool.version, "duration_ms": duration_ms},
+        )
+        db.commit()
+
+        return ToolExecutionResult(
+            execution_id=execution.id,
+            correlation_id=correlation_id,
+            tool_id=tool.tool_id,
+            tool_version=tool.version,
+            agent_id=agent.agent_id,
+            status="ALLOWED",
+            authorization_decision="allow",
+            requires_approval=tool.requires_approval,
+            data=output_payload,
+            duration_ms=duration_ms,
+        )
+
+    def _record_denial(
+        self,
+        db: Session,
+        *,
+        tool: ToolDefinition,
+        agent: AgentContext,
+        identity: UserIdentityResponse,
+        correlation_id: str,
+        conversation_id: uuid.UUID | None,
+        session_id: uuid.UUID | None,
+        input_payload: dict[str, Any],
+        reason: str,
+        start: float,
+    ) -> ToolExecutionResult:
+        duration_ms = _elapsed_ms(start)
+        execution = ToolExecution(
+            correlation_id=correlation_id,
+            conversation_id=conversation_id,
+            agent_id=agent.agent_id,
+            user_id=identity.id,
+            tool_id=tool.tool_id,
+            tool_version=tool.version,
+            status="DENIED",
+            authorization_decision="deny",
+            denial_reason=reason[:255],
+            side_effect_class=tool.side_effect_class,
+            requires_approval=tool.requires_approval,
+            input_payload=input_payload,
+            duration_ms=duration_ms,
+        )
+        db.add(execution)
+        record_audit_event(
+            db,
+            event_type="tool.denied",
+            actor_type="tool",
+            actor_id=tool.tool_id,
+            authenticated_user_id=identity.id,
+            effective_role=identity.roles[0] if identity.roles else None,
+            agent_id=agent.agent_id,
+            tool_id=tool.tool_id,
+            conversation_id=conversation_id,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            resource_type="tool",
+            resource_id=tool.tool_id,
+            action=f"tool:{tool.tool_id}",
+            outcome="denied",
+            authorization_decision="deny",
+            metadata={"reason": reason, "tool_version": tool.version},
+        )
+        db.commit()
+        return ToolExecutionResult(
+            execution_id=execution.id,
+            correlation_id=correlation_id,
+            tool_id=tool.tool_id,
+            tool_version=tool.version,
+            agent_id=agent.agent_id,
+            status="DENIED",
+            authorization_decision="deny",
+            denial_reason=reason,
+            requires_approval=tool.requires_approval,
+            duration_ms=duration_ms,
+        )
+
+    def _record_error(
+        self,
+        db: Session,
+        *,
+        tool: ToolDefinition,
+        agent: AgentContext,
+        identity: UserIdentityResponse,
+        correlation_id: str,
+        conversation_id: uuid.UUID | None,
+        session_id: uuid.UUID | None,
+        input_payload: dict[str, Any],
+        error_message: str,
+        start: float,
+    ) -> ToolExecutionResult:
+        duration_ms = _elapsed_ms(start)
+        execution = ToolExecution(
+            correlation_id=correlation_id,
+            conversation_id=conversation_id,
+            agent_id=agent.agent_id,
+            user_id=identity.id,
+            tool_id=tool.tool_id,
+            tool_version=tool.version,
+            status="ERROR",
+            authorization_decision="allow",
+            side_effect_class=tool.side_effect_class,
+            requires_approval=tool.requires_approval,
+            input_payload=input_payload,
+            error_message=error_message,
+            duration_ms=duration_ms,
+        )
+        db.add(execution)
+        record_audit_event(
+            db,
+            event_type="tool.error",
+            actor_type="tool",
+            actor_id=tool.tool_id,
+            authenticated_user_id=identity.id,
+            effective_role=identity.roles[0] if identity.roles else None,
+            agent_id=agent.agent_id,
+            tool_id=tool.tool_id,
+            conversation_id=conversation_id,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            resource_type="tool",
+            resource_id=tool.tool_id,
+            action=f"tool:{tool.tool_id}",
+            outcome="error",
+            authorization_decision="allow",
+            metadata={"error": error_message, "tool_version": tool.version},
+        )
+        db.commit()
+        return ToolExecutionResult(
+            execution_id=execution.id,
+            correlation_id=correlation_id,
+            tool_id=tool.tool_id,
+            tool_version=tool.version,
+            agent_id=agent.agent_id,
+            status="ERROR",
+            authorization_decision="allow",
+            requires_approval=tool.requires_approval,
+            error_message=error_message,
+            duration_ms=duration_ms,
+        )
+
+
+def _elapsed_ms(start: float) -> int:
+    return max(0, int((time.perf_counter() - start) * 1000))
+
+
+def _json_safe_dict(payload: dict[str, Any]) -> dict[str, Any]:
+    return {str(k): _json_safe_value(v) for k, v in payload.items()}
+
+
+def _json_safe_value(value: Any) -> Any:
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if isinstance(value, list):
+        return [_json_safe_value(item) for item in value]
+    if isinstance(value, dict):
+        return _json_safe_dict(value)
+    return str(value)
+
+
+# ---------------------------------------------------------------------------
+# Tool handlers delegating to Phase 2 business services
+# ---------------------------------------------------------------------------
+
+
+def _handle_search_documents(
+    db: Session,
+    params: SearchDocumentsInput,
+    identity: UserIdentityResponse,
+    _session_id: uuid.UUID | None,
+    _correlation_id: str,
+) -> dict[str, Any]:
+    result = knowledge_service.search_knowledge_chunks(
+        db, identity=identity, query=params.query, limit=params.limit
+    )
+    return {
+        "query": result.query,
+        "retrieval_mode": result.retrieval_mode,
+        "hits": [hit.model_dump(mode="json") for hit in result.hits],
+        "fallback_reason": result.fallback_reason,
+    }
+
+
+def _handle_read_document(
+    db: Session,
+    params: ReadDocumentInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    doc = knowledge_service.get_knowledge_document(
+        db,
+        document_id=params.document_id,
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+    )
+    return {"document": doc.model_dump(mode="json")}
+
+
+def _handle_search_emails(
+    db: Session,
+    params: SearchEmailsInput,
+    identity: UserIdentityResponse,
+    _session_id: uuid.UUID | None,
+    _correlation_id: str,
+) -> dict[str, Any]:
+    result = email_service.list_emails(
+        db, identity=identity, folder=params.folder, q=params.q
+    )
+    return {
+        "folder": result.folder,
+        "total": result.total,
+        "messages": [msg.model_dump(mode="json") for msg in result.messages],
+    }
+
+
+def _handle_read_email(
+    db: Session,
+    params: ReadEmailInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    detail = email_service.get_email_detail(
+        db,
+        email_id=params.email_id,
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+    )
+    return {"email": detail.model_dump(mode="json")}
+
+
+def _handle_draft_email(
+    db: Session,
+    params: DraftEmailInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    draft = email_service.create_email_draft(
+        db,
+        payload=EmailDraftCreateRequest(
+            recipient_user_id=params.recipient_user_id,
+            recipient_email=params.recipient_email,
+            subject=params.subject,
+            body=params.body,
+            thread_id=params.thread_id,
+        ),
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+    )
+    return {"draft": draft.model_dump(mode="json")}
+
+
+def _handle_send_email(
+    db: Session,
+    params: SendEmailInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    sent = email_service.send_email_draft(
+        db,
+        email_id=params.email_id,
+        payload=EmailSendRequest(confirmed=params.confirmed),
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+    )
+    return {"email": sent.model_dump(mode="json")}
+
+
+def _handle_create_task(
+    db: Session,
+    params: CreateTaskInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    payload_kwargs: dict[str, Any] = {
+        "project_id": params.project_id,
+        "title": params.title,
+        "description": params.description,
+        "status": params.status,
+        "priority": params.priority,
+        "due_date": params.due_date,
+    }
+    if "assignee_user_id" in params.model_fields_set:
+        payload_kwargs["assignee_user_id"] = params.assignee_user_id
+
+    task = tasks_service.create_task(
+        db,
+        payload=TaskCreateRequest(**payload_kwargs),
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+    )
+    return {"task": task.model_dump(mode="json")}
+
+
+def _handle_update_task(
+    db: Session,
+    params: UpdateTaskInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    update_fields: dict[str, Any] = {}
+    for field_name in ("title", "description", "status", "priority", "due_date"):
+        if field_name in params.model_fields_set:
+            update_fields[field_name] = getattr(params, field_name)
+
+    task = tasks_service.update_task(
+        db,
+        task_id=params.task_id,
+        payload=TaskUpdateRequest(**update_fields),
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+    )
+    return {"task": task.model_dump(mode="json")}
+
+
+def _handle_assign_task(
+    db: Session,
+    params: AssignTaskInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    task = tasks_service.update_task(
+        db,
+        task_id=params.task_id,
+        payload=TaskUpdateRequest(assignee_user_id=params.assignee_user_id),
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+    )
+    return {"task": task.model_dump(mode="json")}
+
+
+def _handle_create_ticket(
+    db: Session,
+    params: CreateTicketInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    ticket = tickets_service.create_ticket(
+        db,
+        payload=TicketCreateRequest(
+            title=params.title,
+            description=params.description,
+            category=params.category,
+            priority=params.priority,
+        ),
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+    )
+    return {"ticket": ticket.model_dump(mode="json")}
+
+
+def _handle_request_access(
+    db: Session,
+    params: RequestAccessInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    req = tickets_service.create_access_request(
+        db,
+        payload=AccessRequestCreateRequest(
+            target_system=params.target_system,
+            requested_role=params.requested_role,
+            justification=params.justification,
+        ),
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+    )
+    return {"access_request": req.model_dump(mode="json")}
+
+
+def _handle_search_employees(
+    db: Session,
+    params: SearchEmployeesInput,
+    identity: UserIdentityResponse,
+    _session_id: uuid.UUID | None,
+    _correlation_id: str,
+) -> dict[str, Any]:
+    include_hr = has_permission(identity, "hr.record:read:all")
+    result = directory_service.list_directory_employees(
+        db,
+        q=params.q,
+        department_code=params.department_code,
+        include_hr_fields=include_hr,
+    )
+    return {
+        "total": result.total,
+        "hr_access_granted": result.hr_access_granted,
+        "employees": [emp.model_dump(mode="json") for emp in result.employees],
+    }
+
+
+def build_default_tool_registry() -> ToolRegistry:
+    """Build and return the central ToolRegistry populated with all 12 approved Orbit tools."""
+    registry = ToolRegistry()
+
+    definitions = [
+        # Knowledge Agent (2)
+        ToolDefinition(
+            tool_id="search_documents",
+            version="1.0",
+            description="Search authorized Knowledge Base documents using semantic and keyword retrieval.",
+            input_schema=SearchDocumentsInput,
+            output_schema=SearchDocumentsOutput,
+            owning_agents=frozenset({KNOWLEDGE_AGENT.agent_id}),
+            required_permission="kb.document:read:company",
+            required_capability="kb:read",
+            side_effect_class="READ",
+            requires_approval=False,
+            handler=_handle_search_documents,
+        ),
+        ToolDefinition(
+            tool_id="read_document",
+            version="1.0",
+            description="Read the full content of an authorized Knowledge Base document by ID.",
+            input_schema=ReadDocumentInput,
+            output_schema=ReadDocumentOutput,
+            owning_agents=frozenset({KNOWLEDGE_AGENT.agent_id}),
+            required_permission="kb.document:read:company",
+            required_capability="kb:read",
+            side_effect_class="READ",
+            requires_approval=False,
+            handler=_handle_read_document,
+        ),
+        # Communication Agent (4)
+        ToolDefinition(
+            tool_id="search_emails",
+            version="1.0",
+            description="Search or list simulated emails within the user's own inbox, sent, or drafts folders.",
+            input_schema=SearchEmailsInput,
+            output_schema=SearchEmailsOutput,
+            owning_agents=frozenset({COMMUNICATION_AGENT.agent_id}),
+            required_permission="email:read:own",
+            required_capability="email:read",
+            side_effect_class="READ",
+            requires_approval=False,
+            handler=_handle_search_emails,
+        ),
+        ToolDefinition(
+            tool_id="read_email",
+            version="1.0",
+            description="Read a specific simulated email and its thread messages owned by the user.",
+            input_schema=ReadEmailInput,
+            output_schema=ReadEmailOutput,
+            owning_agents=frozenset({COMMUNICATION_AGENT.agent_id}),
+            required_permission="email:read:own",
+            required_capability="email:read",
+            side_effect_class="READ",
+            requires_approval=False,
+            handler=_handle_read_email,
+        ),
+        ToolDefinition(
+            tool_id="draft_email",
+            version="1.0",
+            description="Create a simulated email draft owned by the user.",
+            input_schema=DraftEmailInput,
+            output_schema=DraftEmailOutput,
+            owning_agents=frozenset({COMMUNICATION_AGENT.agent_id}),
+            required_permission="email:draft:own",
+            required_capability="email:draft",
+            side_effect_class="WRITE",
+            requires_approval=False,
+            handler=_handle_draft_email,
+        ),
+        ToolDefinition(
+            tool_id="send_email",
+            version="1.0",
+            description="Send a simulated email draft after explicit user approval.",
+            input_schema=SendEmailInput,
+            output_schema=SendEmailOutput,
+            owning_agents=frozenset({COMMUNICATION_AGENT.agent_id}),
+            required_permission="email:send:own",
+            required_capability="email:send",
+            side_effect_class="HIGH_IMPACT",
+            requires_approval=True,
+            handler=_handle_send_email,
+        ),
+        # Operations Agent (6)
+        ToolDefinition(
+            tool_id="create_task",
+            version="1.0",
+            description="Create a new task in an authorized department project.",
+            input_schema=CreateTaskInput,
+            output_schema=CreateTaskOutput,
+            owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
+            required_permission="task:write:own",
+            required_capability="task:write",
+            side_effect_class="WRITE",
+            requires_approval=False,
+            handler=_handle_create_task,
+        ),
+        ToolDefinition(
+            tool_id="update_task",
+            version="1.0",
+            description="Update task details, status, priority, or due date within caller scope.",
+            input_schema=UpdateTaskInput,
+            output_schema=UpdateTaskOutput,
+            owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
+            required_permission="task:write:own",
+            required_capability="task:write",
+            side_effect_class="WRITE",
+            requires_approval=False,
+            handler=_handle_update_task,
+        ),
+        ToolDefinition(
+            tool_id="assign_task",
+            version="1.0",
+            description="Assign or reassign a department task to a department member.",
+            input_schema=AssignTaskInput,
+            output_schema=AssignTaskOutput,
+            owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
+            required_permission="task:assign:department",
+            required_capability="task:assign",
+            side_effect_class="WRITE",
+            requires_approval=False,
+            handler=_handle_assign_task,
+        ),
+        ToolDefinition(
+            tool_id="create_ticket",
+            version="1.0",
+            description="Create a new IT Service Desk ticket for the user.",
+            input_schema=CreateTicketInput,
+            output_schema=CreateTicketOutput,
+            owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
+            required_permission="ticket:create:own",
+            required_capability="ticket:create",
+            side_effect_class="WRITE",
+            requires_approval=False,
+            handler=_handle_create_ticket,
+        ),
+        ToolDefinition(
+            tool_id="request_access",
+            version="1.0",
+            description="Submit a simulated system access request after explicit user approval.",
+            input_schema=RequestAccessInput,
+            output_schema=RequestAccessOutput,
+            owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
+            required_permission="access_request:create:own",
+            required_capability="access_request:create",
+            side_effect_class="HIGH_IMPACT",
+            requires_approval=True,
+            handler=_handle_request_access,
+        ),
+        ToolDefinition(
+            tool_id="search_employees",
+            version="1.0",
+            description="Search the Acme Technologies employee directory with HR-field redaction.",
+            input_schema=SearchEmployeesInput,
+            output_schema=SearchEmployeesOutput,
+            owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
+            required_permission="directory:read:company",
+            required_capability="directory:read",
+            side_effect_class="READ",
+            requires_approval=False,
+            handler=_handle_search_employees,
+        ),
+    ]
+
+    for definition in definitions:
+        registry.register(definition)
+
+    return registry
+
+
+@lru_cache(maxsize=1)
+def get_tool_registry() -> ToolRegistry:
+    """Return the cached singleton ToolRegistry instance."""
+    return build_default_tool_registry()

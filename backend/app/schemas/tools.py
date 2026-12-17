@@ -1,0 +1,224 @@
+import uuid
+from datetime import date
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+SideEffectClass = Literal["READ", "WRITE", "HIGH_IMPACT"]
+ToolExecutionStatus = Literal["ALLOWED", "DENIED", "PENDING_APPROVAL", "ERROR"]
+
+
+class AgentContext(BaseModel):
+    """Identity and granted capability set for a specialist agent invoking a tool."""
+
+    agent_id: str
+    display_name: str
+    capabilities: frozenset[str]
+
+
+class ToolExecutionResult(BaseModel):
+    """Structured result returned by ToolRegistry.execute for every tool attempt."""
+
+    execution_id: uuid.UUID
+    correlation_id: str
+    tool_id: str
+    tool_version: str
+    agent_id: str
+    status: ToolExecutionStatus
+    authorization_decision: str
+    denial_reason: str | None = None
+    requires_approval: bool = False
+    data: dict[str, Any] | None = None
+    error_message: str | None = None
+    duration_ms: int = 0
+
+
+# ---------------------------------------------------------------------------
+# 1-2. Knowledge Agent tool schemas
+# ---------------------------------------------------------------------------
+
+
+class SearchDocumentsInput(BaseModel):
+    """Input schema for search_documents."""
+
+    query: str = Field(min_length=1, max_length=500)
+    limit: int = Field(default=5, ge=1, le=20)
+
+
+class SearchDocumentsOutput(BaseModel):
+    """Output schema for search_documents."""
+
+    query: str
+    retrieval_mode: str
+    hits: list[dict[str, Any]]
+    fallback_reason: str | None = None
+
+
+class ReadDocumentInput(BaseModel):
+    """Input schema for read_document."""
+
+    document_id: uuid.UUID
+
+
+class ReadDocumentOutput(BaseModel):
+    """Output schema for read_document."""
+
+    document: dict[str, Any]
+
+
+# ---------------------------------------------------------------------------
+# 3-6. Communication Agent tool schemas
+# ---------------------------------------------------------------------------
+
+
+class SearchEmailsInput(BaseModel):
+    """Input schema for search_emails."""
+
+    folder: str = Field(default="inbox", max_length=32)
+    q: str | None = Field(default=None, max_length=255)
+
+
+class SearchEmailsOutput(BaseModel):
+    """Output schema for search_emails."""
+
+    folder: str
+    total: int
+    messages: list[dict[str, Any]]
+
+
+class ReadEmailInput(BaseModel):
+    """Input schema for read_email."""
+
+    email_id: uuid.UUID
+
+
+class ReadEmailOutput(BaseModel):
+    """Output schema for read_email."""
+
+    email: dict[str, Any]
+
+
+class DraftEmailInput(BaseModel):
+    """Input schema for draft_email."""
+
+    recipient_user_id: uuid.UUID | None = None
+    recipient_email: str | None = Field(default=None, max_length=255)
+    subject: str = Field(min_length=1, max_length=255)
+    body: str = Field(min_length=1)
+    thread_id: uuid.UUID | None = None
+
+
+class DraftEmailOutput(BaseModel):
+    """Output schema for draft_email."""
+
+    draft: dict[str, Any]
+
+
+class SendEmailInput(BaseModel):
+    """Input schema for send_email."""
+
+    email_id: uuid.UUID
+    confirmed: bool = True
+
+
+class SendEmailOutput(BaseModel):
+    """Output schema for send_email."""
+
+    email: dict[str, Any]
+
+
+# ---------------------------------------------------------------------------
+# 7-12. Operations Agent tool schemas
+# ---------------------------------------------------------------------------
+
+
+class CreateTaskInput(BaseModel):
+    """Input schema for create_task."""
+
+    project_id: uuid.UUID
+    title: str = Field(min_length=1, max_length=255)
+    description: str = Field(min_length=1)
+    status: str = Field(default="TODO", max_length=32)
+    priority: str = Field(default="MEDIUM", max_length=16)
+    assignee_user_id: uuid.UUID | None = None
+    due_date: date | None = None
+
+
+class CreateTaskOutput(BaseModel):
+    """Output schema for create_task."""
+
+    task: dict[str, Any]
+
+
+class UpdateTaskInput(BaseModel):
+    """Input schema for update_task."""
+
+    task_id: uuid.UUID
+    title: str | None = Field(default=None, max_length=255)
+    description: str | None = None
+    status: str | None = Field(default=None, max_length=32)
+    priority: str | None = Field(default=None, max_length=16)
+    due_date: date | None = None
+
+
+class UpdateTaskOutput(BaseModel):
+    """Output schema for update_task."""
+
+    task: dict[str, Any]
+
+
+class AssignTaskInput(BaseModel):
+    """Input schema for assign_task."""
+
+    task_id: uuid.UUID
+    assignee_user_id: uuid.UUID | None = None
+
+
+class AssignTaskOutput(BaseModel):
+    """Output schema for assign_task."""
+
+    task: dict[str, Any]
+
+
+class CreateTicketInput(BaseModel):
+    """Input schema for create_ticket."""
+
+    title: str = Field(min_length=1, max_length=255)
+    description: str = Field(min_length=1)
+    category: str = Field(default="SOFTWARE", min_length=1, max_length=64)
+    priority: str = Field(default="MEDIUM", max_length=16)
+
+
+class CreateTicketOutput(BaseModel):
+    """Output schema for create_ticket."""
+
+    ticket: dict[str, Any]
+
+
+class RequestAccessInput(BaseModel):
+    """Input schema for request_access."""
+
+    target_system: str = Field(min_length=1, max_length=128)
+    requested_role: str = Field(min_length=1, max_length=128)
+    justification: str = Field(min_length=1)
+
+
+class RequestAccessOutput(BaseModel):
+    """Output schema for request_access."""
+
+    access_request: dict[str, Any]
+
+
+class SearchEmployeesInput(BaseModel):
+    """Input schema for search_employees."""
+
+    q: str | None = Field(default=None, max_length=255)
+    department_code: str | None = Field(default=None, max_length=32)
+
+
+class SearchEmployeesOutput(BaseModel):
+    """Output schema for search_employees."""
+
+    total: int
+    hr_access_granted: bool
+    employees: list[dict[str, Any]]
