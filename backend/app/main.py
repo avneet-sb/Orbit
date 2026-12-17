@@ -7,15 +7,21 @@ from fastapi.responses import JSONResponse
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
 from app.api.business import router as business_router
+from app.api.conversations import router as conversations_router
 from app.api.developer import router as developer_router
 from app.api.directory import router as directory_router
 from app.api.email import router as email_router
 from app.api.health import router as health_router
 from app.api.knowledge import router as knowledge_router
+from app.api.memory import router as memory_router
 from app.api.tasks import router as tasks_router
 from app.api.tickets import router as tickets_router
 from app.core.config import get_settings
 from app.services.admin import AdminNotFoundError, AdminValidationError
+from app.services.conversations import (
+    ConversationForbiddenError,
+    ConversationNotFoundError,
+)
 from app.services.directory import DirectoryNotFoundError
 from app.services.email import (
     EmailForbiddenError,
@@ -26,6 +32,10 @@ from app.services.knowledge import (
     KnowledgeForbiddenError,
     KnowledgeNotFoundError,
     KnowledgeValidationError,
+)
+from app.services.memory import (
+    MemoryForbiddenError,
+    MemoryNotFoundError,
 )
 from app.services.tasks import (
     TaskForbiddenError,
@@ -68,11 +78,13 @@ async def correlation_id_middleware(request: Request, call_next):
 app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(business_router)
+app.include_router(conversations_router)
 app.include_router(admin_router)
 app.include_router(developer_router)
 app.include_router(directory_router)
 app.include_router(email_router)
 app.include_router(knowledge_router)
+app.include_router(memory_router)
 app.include_router(tasks_router)
 app.include_router(tickets_router)
 
@@ -150,6 +162,26 @@ def ticket_forbidden_handler(_request: Request, exc: TicketForbiddenError) -> JS
 @app.exception_handler(TicketValidationError)
 def ticket_validation_handler(_request: Request, exc: TicketValidationError) -> JSONResponse:
     return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"detail": str(exc)})
+
+
+@app.exception_handler(ConversationNotFoundError)
+def conversation_not_found_handler(_request: Request, exc: ConversationNotFoundError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+
+
+@app.exception_handler(ConversationForbiddenError)
+def conversation_forbidden_handler(_request: Request, exc: ConversationForbiddenError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"detail": str(exc)})
+
+
+@app.exception_handler(MemoryNotFoundError)
+def memory_not_found_handler(_request: Request, exc: MemoryNotFoundError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+
+
+@app.exception_handler(MemoryForbiddenError)
+def memory_forbidden_handler(_request: Request, exc: MemoryForbiddenError) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"detail": str(exc)})
 
 
 @app.get("/")

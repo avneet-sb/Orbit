@@ -5,13 +5,17 @@ from sqlalchemy.orm import Session
 
 from app.db.models import (
     AccessRequest,
+    Conversation,
     Document,
     Email,
     EmployeeProfile,
+    MemoryRecord,
+    Message,
     Project,
     SessionRecord,
     Task,
     Ticket,
+    ToolExecution,
     User,
     UserPermissionOverride,
     UserRole,
@@ -33,6 +37,12 @@ def reset_environment(
     cleared_user_sessions = db.execute(
         delete(SessionRecord).where(SessionRecord.principal_type == "USER")
     ).rowcount or 0
+
+    # Clear agent/conversation/memory state in FK-safe order
+    cleared_tool_executions = db.execute(delete(ToolExecution)).rowcount or 0
+    cleared_memory_records = db.execute(delete(MemoryRecord)).rowcount or 0
+    cleared_messages = db.execute(delete(Message)).rowcount or 0
+    cleared_conversations = db.execute(delete(Conversation)).rowcount or 0
 
     # Clear business domain tables in FK-safe order so both test-created and mutated seeded rows are reset
     cleared_access_requests = db.execute(delete(AccessRequest)).rowcount or 0
@@ -74,6 +84,10 @@ def reset_environment(
     }
     cleared_counts = {
         "user_sessions": cleared_user_sessions,
+        "tool_executions": cleared_tool_executions,
+        "memory_records": cleared_memory_records,
+        "messages": cleared_messages,
+        "conversations": cleared_conversations,
         "test_users": cleared_test_users,
         "employee_profiles": cleared_profiles,
         "documents": cleared_documents,

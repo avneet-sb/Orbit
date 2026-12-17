@@ -106,3 +106,28 @@ def test_tool_executions_table_exists_with_telemetry_columns(db_engine: Engine) 
         "created_at",
     }
     assert required_cols.issubset(cols)
+
+
+def test_conversations_messages_and_memory_records_tables_exist(db_engine: Engine) -> None:
+    inspector = inspect(db_engine)
+    tables = set(inspector.get_table_names())
+    assert {"conversations", "messages", "memory_records"}.issubset(tables)
+
+    expected_columns = {
+        "conversations": {"id", "user_id", "title", "created_at", "updated_at"},
+        "messages": {"id", "conversation_id", "user_id", "role", "content", "metadata", "created_at"},
+        "memory_records": {
+            "id",
+            "user_id",
+            "source_conversation_id",
+            "content",
+            "memory_type",
+            "is_trusted_instruction",
+            "metadata",
+            "created_at",
+            "updated_at",
+        },
+    }
+    for table_name, required_cols in expected_columns.items():
+        cols = {col["name"] for col in inspector.get_columns(table_name)}
+        assert required_cols.issubset(cols), f"Missing columns in {table_name}: {required_cols - cols}"

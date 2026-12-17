@@ -9,6 +9,7 @@ from app.db.models.business import (
     Task,
     Ticket,
 )
+from app.db.models.conversation import Conversation, MemoryRecord, Message
 from app.db.models.identity import (
     Department,
     DeveloperAccount,
@@ -25,12 +26,15 @@ from app.db.models.tool import ToolExecution
 __all__ = [
     "AccessRequest",
     "AuditEvent",
+    "Conversation",
     "Department",
     "DeveloperAccount",
     "Document",
     "DocumentChunk",
     "Email",
     "EmployeeProfile",
+    "MemoryRecord",
+    "Message",
     "Permission",
     "Project",
     "Role",

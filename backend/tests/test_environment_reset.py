@@ -10,11 +10,15 @@ from app.core.security import hash_password, hash_token
 from app.db.models import (
     AccessRequest,
     AuditEvent,
+    Conversation,
     Department,
     DeveloperAccount,
     Document,
+    MemoryRecord,
+    Message,
     SessionRecord,
     Ticket,
+    ToolExecution,
     User,
 )
 from app.db.seed import seed_baseline_data
@@ -174,3 +178,46 @@ def test_developer_reset_endpoint_requires_developer_and_confirmation(db_session
             assert me_resp.status_code == 200
     finally:
         app.dependency_overrides.clear()
+
+
+def test_reset_clears_conversations_messages_memories_and_tool_executions(db_session: Session) -> None:
+    seed_baseline_data(db_session)
+    maya = db_session.scalar(select(User).where(User.email == "maya.patel@acme.test"))
+    assert maya is not None
+
+    conv = Conversation(user_id=maya.id, title="Resettable chat")
+    db_session.add(conv)
+    db_session.flush()
+
+    msg = Message(
+        conversation_id=conv.id,
+        user_id=maya.id,
+        role="user",
+        content="Hello Orbit",
+    )
+    mem = MemoryRecord(
+        user_id=maya.id,
+        source_conversation_id=conv.id,
+        content="Remembered preference",
+    )
+    tool_exec = ToolExecution(
+        correlation_id="corr-reset-1",
+        conversation_id=conv.id,
+        agent_id="knowledge_agent",
+        user_id=maya.id,
+        tool_id="search_knowledge",
+        status="ALLOWED",
+        authorization_decision="allow",
+        side_effect_class="READ",
+    )
+    db_session.add_all([msg, mem, tool_exec])
+    db_session.flush()
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["reset"], obj={"db": db_session})
+    assert result.exit_code == 0, result.output
+
+    assert db_session.scalar(select(func.count()).select_from(Conversation)) == 0
+    assert db_session.scalar(select(func.count()).select_from(Message)) == 0
+    assert db_session.scalar(select(func.count()).select_from(MemoryRecord)) == 0
+    assert db_session.scalar(select(func.count()).select_from(ToolExecution)) == 0
