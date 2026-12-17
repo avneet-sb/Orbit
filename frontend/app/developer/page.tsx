@@ -26,6 +26,7 @@ export default function DeveloperConsolePage() {
   const [agentActivity, setAgentActivity] = useState<DeveloperAgentActivityResponse | null>(null);
   const [activityTab, setActivityTab] = useState<AgentActivityTab>("invocations");
   const [correlationFilter, setCorrelationFilter] = useState("");
+  const [appliedCorrelationFilter, setAppliedCorrelationFilter] = useState("");
   const [actorTypeFilter, setActorTypeFilter] = useState("");
   const [outcomeFilter, setOutcomeFilter] = useState("");
   const [loading, setLoading] = useState(true);
@@ -49,7 +50,7 @@ export default function DeveloperConsolePage() {
         fetchDeveloperUsers(),
         fetchDeveloperAgentActivity({
           limit: 25,
-          correlation_id: correlationFilter.trim() || undefined,
+          correlation_id: appliedCorrelationFilter || undefined,
         }),
       ]);
       setOverview(overviewRes);
@@ -68,7 +69,7 @@ export default function DeveloperConsolePage() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [router, actorTypeFilter, outcomeFilter, correlationFilter]);
+  }, [router, actorTypeFilter, outcomeFilter, appliedCorrelationFilter]);
 
   useEffect(() => {
     void loadConsole();
@@ -98,11 +99,12 @@ export default function DeveloperConsolePage() {
   }
 
   async function handleCorrelationFilterSubmit(nextCorrelation: string) {
-    setCorrelationFilter(nextCorrelation);
+    const trimmed = nextCorrelation.trim();
+    setAppliedCorrelationFilter(trimmed);
     try {
       const activityRes = await fetchDeveloperAgentActivity({
         limit: 25,
-        correlation_id: nextCorrelation.trim() || undefined,
+        correlation_id: trimmed || undefined,
       });
       setAgentActivity(activityRes);
       setError(null);
@@ -883,7 +885,7 @@ export default function DeveloperConsolePage() {
                                   app.status === "EXECUTED"
                                     ? "var(--color-semantic-success)"
                                     : app.status === "PENDING"
-                                      ? "var(--color-primary)"
+                                      ? "var(--color-ink)"
                                       : "var(--color-semantic-error)",
                               }}
                             >

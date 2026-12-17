@@ -398,6 +398,22 @@ def build_developer_overview(
     )
 
 
+def _fetch_recent_telemetry(
+    db: Session,
+    model: Any,
+    filters: list[Any],
+    limit: int,
+) -> tuple[int, list[Any]]:
+    """Return total matching count and recent rows ordered by created_at DESC."""
+    total = db.scalar(select(func.count()).select_from(model).where(*filters)) or 0
+    rows = list(
+        db.scalars(
+            select(model).where(*filters).order_by(model.created_at.desc()).limit(limit)
+        ).all()
+    )
+    return total, rows
+
+
 def get_developer_agent_activity(
     db: Session,
     *,
@@ -455,37 +471,17 @@ def get_developer_agent_activity(
     if memory_type:
         mem_filters.append(MemoryRecord.memory_type == memory_type)
 
-    counts = DeveloperAgentActivityCounts(
-        agent_invocations=db.scalar(select(func.count()).select_from(AgentInvocation).where(*inv_filters)) or 0,
-        tool_executions=db.scalar(select(func.count()).select_from(ToolExecution).where(*tool_filters)) or 0,
-        approvals=db.scalar(select(func.count()).select_from(Approval).where(*app_filters)) or 0,
-        memory_records=db.scalar(select(func.count()).select_from(MemoryRecord).where(*mem_filters)) or 0,
-    )
+    inv_count, inv_rows = _fetch_recent_telemetry(db, AgentInvocation, inv_filters, limit)
+    tool_count, tool_rows = _fetch_recent_telemetry(db, ToolExecution, tool_filters, limit)
+    approval_count, approval_rows = _fetch_recent_telemetry(db, Approval, app_filters, limit)
+    memory_count, memory_rows = _fetch_recent_telemetry(db, MemoryRecord, mem_filters, limit)
 
-    inv_rows = db.scalars(
-        select(AgentInvocation)
-        .where(*inv_filters)
-        .order_by(AgentInvocation.created_at.desc())
-        .limit(limit)
-    ).all()
-    tool_rows = db.scalars(
-        select(ToolExecution)
-        .where(*tool_filters)
-        .order_by(ToolExecution.created_at.desc())
-        .limit(limit)
-    ).all()
-    approval_rows = db.scalars(
-        select(Approval)
-        .where(*app_filters)
-        .order_by(Approval.created_at.desc())
-        .limit(limit)
-    ).all()
-    memory_rows = db.scalars(
-        select(MemoryRecord)
-        .where(*mem_filters)
-        .order_by(MemoryRecord.created_at.desc())
-        .limit(limit)
-    ).all()
+    counts = DeveloperAgentActivityCounts(
+        agent_invocations=inv_count,
+        tool_executions=tool_count,
+        approvals=approval_count,
+        memory_records=memory_count,
+    )
 
     return DeveloperAgentActivityResponse(
         ollama=ollama_status,
