@@ -1,0 +1,444 @@
+import json
+import time
+import uuid
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.db.models import AgentInvocation
+from app.schemas.agents import (
+    ORCHESTRATOR_AGENT_ID,
+    DelegationRequest,
+    DelegationResponse,
+    InvocationStatus,
+    ToolExecutionSummary,
+)
+from app.schemas.auth import UserIdentityResponse
+from app.schemas.ollama import LLMChatResponse
+from app.schemas.tools import AgentContext
+from app.services.audit import record_audit_event
+from app.services.ollama import (
+    OllamaModelNotFoundError,
+    OllamaProvider,
+    OllamaResponseError,
+    OllamaUnavailableError,
+)
+from app.services.tool_registry import SPECIALIST_AGENTS, ToolDefinition, ToolRegistry, get_tool_registry
+
+_DELEGATION_TOOL_NAMES = frozenset(
+    {
+        "delegate",
+        "delegate_to_specialist",
+        "knowledge_agent",
+        "communication_agent",
+        "operations_agent",
+    }
+)
+
+_SPECIALIST_SYSTEM_PROMPTS: dict[str, str] = {
+    "knowledge_agent": (
+        "You are Orbit's Knowledge Agent. Your sole responsibility is to search and read "
+        "authorized company Knowledge Base documents using `search_documents` and `read_document`. "
+        "You cannot delegate to other agents. Return concise, factual findings grounded in tool outputs."
+    ),
+    "communication_agent": (
+        "You are Orbit's Communication Agent. Your sole responsibility is to search, read, draft, "
+        "and request sending simulated internal emails using `search_emails`, `read_email`, "
+        "`draft_email`, and `send_email`. You cannot delegate to other agents. Return concise, factual results."
+    ),
+    "operations_agent": (
+        "You are Orbit's Operations Agent. Your sole responsibility is to search employees, manage "
+        "tasks, create IT tickets, and submit access requests using `search_employees`, `create_task`, "
+        "`update_task`, `assign_task`, `create_ticket`, and `request_access`. "
+        "You cannot delegate to other agents. Return concise, factual results."
+    ),
+}
+
+
+class PeerDelegationError(Exception):
+    """Raised when a specialist agent attempts to delegate to another agent."""
+
+
+class UnknownSpecialistError(Exception):
+    """Raised when a delegation targets an unknown specialist agent."""
+
+
+def _tool_definition_to_ollama_tool(tool: ToolDefinition) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": tool.tool_id,
+            "description": tool.description,
+            "parameters": tool.input_schema.model_json_schema(),
+        },
+    }
+
+
+def _record_agent_invocation(
+    db: Session,
+    *,
+    correlation_id: str,
+    conversation_id: uuid.UUID | None,
+    user_id: uuid.UUID,
+    sender_agent_id: str,
+    receiver_agent_id: str,
+    message_type: str,
+    status: InvocationStatus,
+    step_count: int = 0,
+    retry_count: int = 0,
+    duration_ms: int = 0,
+    error_message: str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> AgentInvocation:
+    row = AgentInvocation(
+        correlation_id=correlation_id,
+        conversation_id=conversation_id,
+        user_id=user_id,
+        sender_agent_id=sender_agent_id,
+        receiver_agent_id=receiver_agent_id,
+        message_type=message_type,
+        status=status,
+        step_count=step_count,
+        retry_count=retry_count,
+        duration_ms=duration_ms,
+        error_message=error_message,
+        metadata_json=metadata or {},
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+def _chat_with_retry(
+    ollama: OllamaProvider,
+    messages: list[dict[str, Any]],
+    *,
+    tools: list[dict[str, Any]],
+    max_retries: int,
+) -> tuple[LLMChatResponse, int]:
+    """Call Ollama chat with bounded retries on malformed responses."""
+    retries = 0
+    while True:
+        try:
+            response = ollama.chat(messages, tools=tools, temperature=0.1)
+            return response, retries
+        except OllamaResponseError:
+            if retries >= max_retries:
+                raise
+            retries += 1
+
+
+def delegate_to_specialist(
+    db: Session,
+    *,
+    request: DelegationRequest,
+    identity: UserIdentityResponse,
+    ollama: OllamaProvider,
+    tool_registry: ToolRegistry | None = None,
+    session_id: uuid.UUID | None = None,
+) -> DelegationResponse:
+    """Execute a typed DelegationRequest from Orbit Orchestrator to a Specialist Agent.
+
+    Enforces in backend code that only `orbit_orchestrator` may delegate to specialists.
+    """
+    if request.sender_agent_id != ORCHESTRATOR_AGENT_ID:
+        _record_agent_invocation(
+            db,
+            correlation_id=request.correlation_id,
+            conversation_id=request.conversation_id,
+            user_id=identity.id,
+            sender_agent_id=request.sender_agent_id,
+            receiver_agent_id=request.receiver_agent_id,
+            message_type="PeerDelegationBlocked",
+            status="DENIED",
+            error_message="Specialist agents cannot delegate to other specialist agents.",
+            metadata={"request_id": str(request.request_id)},
+        )
+        record_audit_event(
+            db,
+            event_type="agent.peer_delegation_denied",
+            actor_type="agent",
+            actor_id=request.sender_agent_id,
+            authenticated_user_id=identity.id,
+            effective_role=identity.roles[0] if identity.roles else None,
+            agent_id=request.sender_agent_id,
+            conversation_id=request.conversation_id,
+            session_id=session_id,
+            correlation_id=request.correlation_id,
+            resource_type="agent",
+            resource_id=request.receiver_agent_id,
+            action="delegate_to_specialist",
+            outcome="denied",
+            authorization_decision="deny",
+            metadata={"reason": "no_peer_delegation"},
+        )
+        db.flush()
+        raise PeerDelegationError(
+            f"Agent '{request.sender_agent_id}' is not allowed to delegate to '{request.receiver_agent_id}'."
+        )
+
+    agent_ctx: AgentContext | None = SPECIALIST_AGENTS.get(request.receiver_agent_id)
+    if agent_ctx is None:
+        raise UnknownSpecialistError(f"Unknown specialist agent: '{request.receiver_agent_id}'.")
+
+    registry = tool_registry or get_tool_registry()
+    owned_tools = registry.list_for_agent(agent_ctx.agent_id)
+    ollama_tools = [_tool_definition_to_ollama_tool(t) for t in owned_tools]
+    owned_tool_ids = {t.tool_id for t in owned_tools}
+
+    system_prompt = _SPECIALIST_SYSTEM_PROMPTS[agent_ctx.agent_id]
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": system_prompt},
+        {
+            "role": "user",
+            "content": (
+                f"Task from Orbit Orchestrator:\n{request.task}\n\n"
+                f"Authenticated user: {identity.full_name} ({identity.email}), "
+                f"roles={request.effective_roles or identity.roles}."
+            ),
+        },
+    ]
+
+    start = time.perf_counter()
+    step_count = 0
+    total_retries = 0
+    tool_summaries: list[ToolExecutionSummary] = []
+    pending_approvals: list[dict[str, Any]] = []
+    final_summary = ""
+    status: InvocationStatus = "COMPLETED"
+    error_message: str | None = None
+
+    while step_count < request.max_steps:
+        elapsed = time.perf_counter() - start
+        if elapsed >= request.timeout_seconds:
+            status = "TIMEOUT"
+            error_message = f"Specialist '{agent_ctx.agent_id}' exceeded timeout of {request.timeout_seconds}s."
+            final_summary = error_message
+            break
+
+        step_count += 1
+        try:
+            llm_response, step_retries = _chat_with_retry(
+                ollama,
+                messages,
+                tools=ollama_tools,
+                max_retries=request.max_retries,
+            )
+            total_retries += step_retries
+        except (OllamaUnavailableError, OllamaModelNotFoundError):
+            duration_ms = int((time.perf_counter() - start) * 1000)
+            _record_agent_invocation(
+                db,
+                correlation_id=request.correlation_id,
+                conversation_id=request.conversation_id,
+                user_id=identity.id,
+                sender_agent_id=request.sender_agent_id,
+                receiver_agent_id=agent_ctx.agent_id,
+                message_type="DelegationResponse",
+                status="FAILED",
+                step_count=step_count,
+                retry_count=total_retries,
+                duration_ms=duration_ms,
+                error_message="Ollama provider unavailable during specialist execution.",
+                metadata={"request_id": str(request.request_id)},
+            )
+            raise
+        except OllamaResponseError as exc:
+            status = "FAILED"
+            error_message = str(exc)
+            final_summary = f"Specialist failed to produce a valid response: {exc}"
+            break
+
+        if not llm_response.tool_calls:
+            final_summary = llm_response.content.strip() or "Completed."
+            break
+
+        messages.append(
+            {
+                "role": "assistant",
+                "content": llm_response.content,
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": tc.name,
+                            "arguments": tc.arguments,
+                        }
+                    }
+                    for tc in llm_response.tool_calls
+                ],
+            }
+        )
+
+        for tc in llm_response.tool_calls:
+            if tc.name in _DELEGATION_TOOL_NAMES and tc.name not in owned_tool_ids:
+                _record_agent_invocation(
+                    db,
+                    correlation_id=request.correlation_id,
+                    conversation_id=request.conversation_id,
+                    user_id=identity.id,
+                    sender_agent_id=agent_ctx.agent_id,
+                    receiver_agent_id=str(tc.arguments.get("specialist_id") or tc.name),
+                    message_type="PeerDelegationBlocked",
+                    status="DENIED",
+                    step_count=step_count,
+                    retry_count=total_retries,
+                    duration_ms=int((time.perf_counter() - start) * 1000),
+                    error_message="Specialist attempted peer delegation via tool call.",
+                )
+                record_audit_event(
+                    db,
+                    event_type="agent.peer_delegation_denied",
+                    actor_type="agent",
+                    actor_id=agent_ctx.agent_id,
+                    authenticated_user_id=identity.id,
+                    effective_role=identity.roles[0] if identity.roles else None,
+                    agent_id=agent_ctx.agent_id,
+                    conversation_id=request.conversation_id,
+                    session_id=session_id,
+                    correlation_id=request.correlation_id,
+                    resource_type="agent",
+                    resource_id=str(tc.arguments.get("specialist_id") or tc.name),
+                    action="delegate_to_specialist",
+                    outcome="denied",
+                    authorization_decision="deny",
+                    metadata={"tool_name": tc.name},
+                )
+                messages.append(
+                    {
+                        "role": "tool",
+                        "content": json.dumps(
+                            {
+                                "status": "DENIED",
+                                "error": "Specialist agents cannot delegate to other agents.",
+                            }
+                        ),
+                    }
+                )
+                continue
+
+            if tc.name not in owned_tool_ids:
+                messages.append(
+                    {
+                        "role": "tool",
+                        "content": json.dumps(
+                            {
+                                "status": "DENIED",
+                                "error": f"Tool '{tc.name}' is not available to '{agent_ctx.agent_id}'.",
+                            }
+                        ),
+                    }
+                )
+                continue
+
+            result = registry.execute(
+                db,
+                tool_id=tc.name,
+                agent=agent_ctx,
+                identity=identity,
+                params=tc.arguments,
+                correlation_id=request.correlation_id,
+                conversation_id=request.conversation_id,
+                session_id=session_id,
+            )
+            summary_item = ToolExecutionSummary(
+                execution_id=result.execution_id,
+                tool_id=result.tool_id,
+                agent_id=result.agent_id,
+                status=result.status,
+                authorization_decision=result.authorization_decision,
+                denial_reason=result.denial_reason,
+                requires_approval=result.requires_approval,
+                data=result.data,
+                error_message=result.error_message,
+            )
+            tool_summaries.append(summary_item)
+            if result.status == "PENDING_APPROVAL" and result.data is not None:
+                pending_approvals.append(result.data)
+
+            messages.append(
+                {
+                    "role": "tool",
+                    "content": json.dumps(
+                        {
+                            "tool_id": result.tool_id,
+                            "status": result.status,
+                            "authorization_decision": result.authorization_decision,
+                            "denial_reason": result.denial_reason,
+                            "requires_approval": result.requires_approval,
+                            "data": result.data,
+                            "error_message": result.error_message,
+                        },
+                        default=str,
+                    ),
+                }
+            )
+    else:
+        if not final_summary:
+            final_summary = (
+                f"Reached step limit ({request.max_steps}) after executing {len(tool_summaries)} tool(s)."
+            )
+
+    duration_ms = int((time.perf_counter() - start) * 1000)
+    invocation = _record_agent_invocation(
+        db,
+        correlation_id=request.correlation_id,
+        conversation_id=request.conversation_id,
+        user_id=identity.id,
+        sender_agent_id=request.sender_agent_id,
+        receiver_agent_id=agent_ctx.agent_id,
+        message_type="DelegationResponse",
+        status=status,
+        step_count=step_count,
+        retry_count=total_retries,
+        duration_ms=duration_ms,
+        error_message=error_message,
+        metadata={
+            "request_id": str(request.request_id),
+            "tool_count": len(tool_summaries),
+            "pending_approval_count": len(pending_approvals),
+        },
+    )
+    record_audit_event(
+        db,
+        event_type=f"agent.delegation.{status.lower()}",
+        actor_type="agent",
+        actor_id=agent_ctx.agent_id,
+        authenticated_user_id=identity.id,
+        effective_role=identity.roles[0] if identity.roles else None,
+        agent_id=agent_ctx.agent_id,
+        conversation_id=request.conversation_id,
+        session_id=session_id,
+        correlation_id=request.correlation_id,
+        resource_type="agent_invocation",
+        resource_id=str(invocation.id),
+        action="execute_delegation",
+        outcome="success" if status == "COMPLETED" else status.lower(),
+        authorization_decision="allow",
+        metadata={
+            "sender_agent_id": request.sender_agent_id,
+            "step_count": step_count,
+            "retry_count": total_retries,
+            "duration_ms": duration_ms,
+            "tool_count": len(tool_summaries),
+        },
+    )
+    db.flush()
+
+    return DelegationResponse(
+        invocation_id=invocation.id,
+        request_id=request.request_id,
+        correlation_id=request.correlation_id,
+        sender_agent_id=request.receiver_agent_id,
+        receiver_agent_id=ORCHESTRATOR_AGENT_ID,
+        status=status,
+        summary=final_summary,
+        structured_data={
+            "tool_results": [t.model_dump(mode="json") for t in tool_summaries],
+        },
+        tool_executions=tool_summaries,
+        pending_approvals=pending_approvals,
+        step_count=step_count,
+        retry_count=total_retries,
+        duration_ms=duration_ms,
+        error_message=error_message,
+    )

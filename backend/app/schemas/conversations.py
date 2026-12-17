@@ -4,6 +4,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.schemas.agents import DelegationSummary, ToolExecutionSummary
+
 
 class ConversationCreateRequest(BaseModel):
     """Payload to create a new user-scoped conversation."""
@@ -54,3 +56,33 @@ class ConversationListResponse(BaseModel):
 
     conversations: list[ConversationSummary]
     total: int
+
+
+class ChatMessageCreateRequest(BaseModel):
+    """Payload to send a user chat message to Orbit Orchestrator."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    content: str = Field(min_length=1, max_length=8000)
+
+    @field_validator("content")
+    @classmethod
+    def clean_content(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Message content must not be empty.")
+        return cleaned
+
+
+class ChatMessageResponse(BaseModel):
+    """Synchronous structured response from POST /api/conversations/{id}/messages."""
+
+    conversation_id: uuid.UUID
+    correlation_id: str
+    status: Literal["ok", "degraded"]
+    user_message: MessageSummary
+    assistant_message: MessageSummary
+    delegations: list[DelegationSummary] = Field(default_factory=list)
+    tool_executions: list[ToolExecutionSummary] = Field(default_factory=list)
+    pending_approvals: list[dict[str, Any]] = Field(default_factory=list)
+    error: str | None = None

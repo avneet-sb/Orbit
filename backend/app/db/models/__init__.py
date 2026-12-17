@@ -1,3 +1,4 @@
+from app.db.models.agent import AgentInvocation
 from app.db.models.audit import AuditEvent
 from app.db.models.business import (
     AccessRequest,
@@ -25,6 +26,7 @@ from app.db.models.tool import ToolExecution
 
 __all__ = [
     "AccessRequest",
+    "AgentInvocation",
     "AuditEvent",
     "Conversation",
     "Department",
