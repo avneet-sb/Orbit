@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -27,7 +27,7 @@ class MessageSummary(BaseModel):
     id: uuid.UUID
     conversation_id: uuid.UUID
     user_id: uuid.UUID
-    role: str
+    role: Literal["user", "assistant", "tool"]
     content: str
     metadata: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime

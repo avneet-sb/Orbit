@@ -22,11 +22,17 @@ router = APIRouter(prefix="/api/conversations", tags=["conversations"])
 
 @router.get("", response_model=ConversationListResponse)
 def get_conversations(
+    request: Request,
     ctx: AuthenticatedBusinessContext = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> ConversationListResponse:
     """List conversations owned by the authenticated user."""
-    return list_conversations(db, identity=ctx.identity)
+    return list_conversations(
+        db,
+        identity=ctx.identity,
+        session_id=ctx.session.id,
+        correlation_id=getattr(request.state, "correlation_id", None),
+    )
 
 
 @router.post(

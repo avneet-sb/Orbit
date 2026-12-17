@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -48,5 +48,5 @@ class MemoryListResponse(BaseModel):
 class MemoryResetResponse(BaseModel):
     """Summary returned after resetting a user's persistent memory."""
 
-    status: str
+    status: Literal["reset_complete"]
     deleted_count: int

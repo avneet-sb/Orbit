@@ -23,11 +23,17 @@ router = APIRouter(prefix="/api/memory", tags=["memory"])
 
 @router.get("", response_model=MemoryListResponse)
 def get_memories(
+    request: Request,
     ctx: AuthenticatedBusinessContext = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> MemoryListResponse:
     """Inspect persistent memory records owned by the authenticated user."""
-    return list_memories(db, identity=ctx.identity)
+    return list_memories(
+        db,
+        identity=ctx.identity,
+        session_id=ctx.session.id,
+        correlation_id=getattr(request.state, "correlation_id", None),
+    )
 
 
 @router.post(

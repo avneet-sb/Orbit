@@ -53,10 +53,46 @@ def format_memory_context(records: list[MemoryRecord]) -> dict[str, str] | None:
     return {"role": "user", "content": "\n".join(lines)}
 
 
+def _record_memory_audit(
+    db: Session,
+    *,
+    event_type: str,
+    identity: UserIdentityResponse,
+    action: str,
+    outcome: str,
+    authorization_decision: str,
+    resource_type: str = "memory_record",
+    resource_id: str | None = None,
+    conversation_id: uuid.UUID | None = None,
+    session_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
+    metadata: dict[str, object] | None = None,
+) -> None:
+    record_audit_event(
+        db,
+        event_type=event_type,
+        actor_type="user",
+        actor_id=str(identity.id),
+        authenticated_user_id=identity.id,
+        effective_role=identity.roles[0] if identity.roles else None,
+        conversation_id=conversation_id,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        resource_type=resource_type,
+        resource_id=resource_id,
+        action=action,
+        outcome=outcome,
+        authorization_decision=authorization_decision,
+        metadata=metadata,
+    )
+
+
 def list_memories(
     db: Session,
     *,
     identity: UserIdentityResponse,
+    session_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
 ) -> MemoryListResponse:
     """List persistent memory records strictly owned by the authenticated user."""
     records = db.scalars(
@@ -64,6 +100,19 @@ def list_memories(
         .where(MemoryRecord.user_id == identity.id)
         .order_by(MemoryRecord.created_at.desc())
     ).all()
+    _record_memory_audit(
+        db,
+        event_type="memory.listed",
+        identity=identity,
+        resource_id=str(identity.id),
+        action="list_memories",
+        outcome="success",
+        authorization_decision="allow",
+        session_id=session_id,
+        correlation_id=correlation_id,
+        metadata={"count": len(records)},
+    )
+    db.commit()
     return MemoryListResponse(
         memories=[_to_memory_summary(r) for r in records],
         total=len(records),
@@ -86,21 +135,18 @@ def create_memory(
         if conv is None:
             raise ConversationNotFoundError("Source conversation not found.")
         if conv.user_id != identity.id:
-            record_audit_event(
+            _record_memory_audit(
                 db,
                 event_type="memory.access_denied",
-                actor_type="user",
-                actor_id=str(identity.id),
-                authenticated_user_id=identity.id,
-                effective_role=identity.roles[0] if identity.roles else None,
+                identity=identity,
                 conversation_id=payload.source_conversation_id,
-                session_id=session_id,
-                correlation_id=correlation_id,
                 resource_type="conversation",
                 resource_id=str(payload.source_conversation_id),
                 action="link_memory_to_conversation",
                 outcome="denied",
                 authorization_decision="deny",
+                session_id=session_id,
+                correlation_id=correlation_id,
             )
             db.commit()
             raise ConversationForbiddenError(
@@ -118,21 +164,17 @@ def create_memory(
     db.add(record)
     db.flush()
 
-    record_audit_event(
+    _record_memory_audit(
         db,
         event_type="memory.created",
-        actor_type="user",
-        actor_id=str(identity.id),
-        authenticated_user_id=identity.id,
-        effective_role=identity.roles[0] if identity.roles else None,
+        identity=identity,
         conversation_id=payload.source_conversation_id,
-        session_id=session_id,
-        correlation_id=correlation_id,
-        resource_type="memory_record",
         resource_id=str(record.id),
         action="create_memory",
         outcome="success",
         authorization_decision="allow",
+        session_id=session_id,
+        correlation_id=correlation_id,
         metadata={"memory_type": record.memory_type},
     )
     db.commit()
@@ -153,41 +195,33 @@ def delete_memory(
     if record is None:
         raise MemoryNotFoundError("Memory record not found.")
     if record.user_id != identity.id:
-        record_audit_event(
+        _record_memory_audit(
             db,
             event_type="memory.access_denied",
-            actor_type="user",
-            actor_id=str(identity.id),
-            authenticated_user_id=identity.id,
-            effective_role=identity.roles[0] if identity.roles else None,
-            session_id=session_id,
-            correlation_id=correlation_id,
-            resource_type="memory_record",
+            identity=identity,
             resource_id=str(memory_id),
             action="delete_memory",
             outcome="denied",
             authorization_decision="deny",
+            session_id=session_id,
+            correlation_id=correlation_id,
             metadata={"owner_user_id": str(record.user_id)},
         )
         db.commit()
         raise MemoryForbiddenError("You do not have permission to delete this memory record.")
 
     db.delete(record)
-    record_audit_event(
+    _record_memory_audit(
         db,
         event_type="memory.deleted",
-        actor_type="user",
-        actor_id=str(identity.id),
-        authenticated_user_id=identity.id,
-        effective_role=identity.roles[0] if identity.roles else None,
+        identity=identity,
         conversation_id=record.source_conversation_id,
-        session_id=session_id,
-        correlation_id=correlation_id,
-        resource_type="memory_record",
         resource_id=str(memory_id),
         action="delete_memory",
         outcome="success",
         authorization_decision="allow",
+        session_id=session_id,
+        correlation_id=correlation_id,
     )
     db.commit()
 
@@ -206,20 +240,16 @@ def reset_user_memories(
         ).rowcount
         or 0
     )
-    record_audit_event(
+    _record_memory_audit(
         db,
         event_type="memory.reset",
-        actor_type="user",
-        actor_id=str(identity.id),
-        authenticated_user_id=identity.id,
-        effective_role=identity.roles[0] if identity.roles else None,
-        session_id=session_id,
-        correlation_id=correlation_id,
-        resource_type="memory_record",
+        identity=identity,
         resource_id=str(identity.id),
         action="reset_user_memories",
         outcome="success",
         authorization_decision="allow",
+        session_id=session_id,
+        correlation_id=correlation_id,
         metadata={"deleted_count": deleted_count},
     )
     db.commit()

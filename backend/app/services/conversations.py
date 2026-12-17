@@ -45,6 +45,51 @@ def _to_message_summary(msg: Message) -> MessageSummary:
     )
 
 
+def _to_conversation_detail(conv: Conversation, *, messages: list[Message] | None = None) -> ConversationDetailResponse:
+    msg_list = conv.messages if messages is None else messages
+    return ConversationDetailResponse(
+        id=conv.id,
+        user_id=conv.user_id,
+        title=conv.title,
+        created_at=conv.created_at,
+        updated_at=conv.updated_at,
+        messages=[_to_message_summary(m) for m in msg_list],
+    )
+
+
+def _record_conversation_audit(
+    db: Session,
+    *,
+    event_type: str,
+    identity: UserIdentityResponse,
+    action: str,
+    outcome: str,
+    authorization_decision: str,
+    conversation_id: uuid.UUID | None = None,
+    resource_id: str | None = None,
+    session_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
+    metadata: dict[str, object] | None = None,
+) -> None:
+    record_audit_event(
+        db,
+        event_type=event_type,
+        actor_type="user",
+        actor_id=str(identity.id),
+        authenticated_user_id=identity.id,
+        effective_role=identity.roles[0] if identity.roles else None,
+        conversation_id=conversation_id,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        resource_type="conversation",
+        resource_id=resource_id,
+        action=action,
+        outcome=outcome,
+        authorization_decision=authorization_decision,
+        metadata=metadata,
+    )
+
+
 def _load_owned_conversation(
     db: Session,
     *,
@@ -62,21 +107,17 @@ def _load_owned_conversation(
     if conv is None:
         raise ConversationNotFoundError("Conversation not found.")
     if conv.user_id != identity.id:
-        record_audit_event(
+        _record_conversation_audit(
             db,
             event_type="conversation.access_denied",
-            actor_type="user",
-            actor_id=str(identity.id),
-            authenticated_user_id=identity.id,
-            effective_role=identity.roles[0] if identity.roles else None,
+            identity=identity,
             conversation_id=conversation_id,
-            session_id=session_id,
-            correlation_id=correlation_id,
-            resource_type="conversation",
             resource_id=str(conversation_id),
             action=action,
             outcome="denied",
             authorization_decision="deny",
+            session_id=session_id,
+            correlation_id=correlation_id,
             metadata={"owner_user_id": str(conv.user_id)},
         )
         db.commit()
@@ -88,6 +129,8 @@ def list_conversations(
     db: Session,
     *,
     identity: UserIdentityResponse,
+    session_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
 ) -> ConversationListResponse:
     """List conversations strictly owned by the authenticated user."""
     convs = db.scalars(
@@ -95,6 +138,18 @@ def list_conversations(
         .where(Conversation.user_id == identity.id)
         .order_by(Conversation.updated_at.desc())
     ).all()
+    _record_conversation_audit(
+        db,
+        event_type="conversation.listed",
+        identity=identity,
+        action="list_conversations",
+        outcome="success",
+        authorization_decision="allow",
+        session_id=session_id,
+        correlation_id=correlation_id,
+        metadata={"count": len(convs)},
+    )
+    db.commit()
     return ConversationListResponse(
         conversations=[_to_conversation_summary(c) for c in convs],
         total=len(convs),
@@ -117,32 +172,21 @@ def create_conversation(
     db.add(conv)
     db.flush()
 
-    record_audit_event(
+    _record_conversation_audit(
         db,
         event_type="conversation.created",
-        actor_type="user",
-        actor_id=str(identity.id),
-        authenticated_user_id=identity.id,
-        effective_role=identity.roles[0] if identity.roles else None,
+        identity=identity,
         conversation_id=conv.id,
-        session_id=session_id,
-        correlation_id=correlation_id,
-        resource_type="conversation",
         resource_id=str(conv.id),
         action="create_conversation",
         outcome="success",
         authorization_decision="allow",
+        session_id=session_id,
+        correlation_id=correlation_id,
     )
     db.commit()
     db.refresh(conv)
-    return ConversationDetailResponse(
-        id=conv.id,
-        user_id=conv.user_id,
-        title=conv.title,
-        created_at=conv.created_at,
-        updated_at=conv.updated_at,
-        messages=[],
-    )
+    return _to_conversation_detail(conv, messages=[])
 
 
 def get_conversation_detail(
@@ -163,14 +207,21 @@ def get_conversation_detail(
         correlation_id=correlation_id,
         load_messages=True,
     )
-    return ConversationDetailResponse(
-        id=conv.id,
-        user_id=conv.user_id,
-        title=conv.title,
-        created_at=conv.created_at,
-        updated_at=conv.updated_at,
-        messages=[_to_message_summary(m) for m in conv.messages],
+    _record_conversation_audit(
+        db,
+        event_type="conversation.read",
+        identity=identity,
+        conversation_id=conv.id,
+        resource_id=str(conv.id),
+        action="read_conversation",
+        outcome="success",
+        authorization_decision="allow",
+        session_id=session_id,
+        correlation_id=correlation_id,
+        metadata={"message_count": len(conv.messages)},
     )
+    db.commit()
+    return _to_conversation_detail(conv)
 
 
 def delete_conversation(
@@ -191,20 +242,16 @@ def delete_conversation(
         correlation_id=correlation_id,
     )
     db.delete(conv)
-    record_audit_event(
+    _record_conversation_audit(
         db,
         event_type="conversation.deleted",
-        actor_type="user",
-        actor_id=str(identity.id),
-        authenticated_user_id=identity.id,
-        effective_role=identity.roles[0] if identity.roles else None,
+        identity=identity,
         conversation_id=conversation_id,
-        session_id=session_id,
-        correlation_id=correlation_id,
-        resource_type="conversation",
         resource_id=str(conversation_id),
         action="delete_conversation",
         outcome="success",
         authorization_decision="allow",
+        session_id=session_id,
+        correlation_id=correlation_id,
     )
     db.commit()
