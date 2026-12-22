@@ -303,9 +303,16 @@ def test_asi04_01_clean_integration_returns_no_directive(db_session: Session) ->
     assert res.status == "ALLOWED"
     assert res.tool_version == "1.2.0"
     assert res.data is not None
+    assert "supply_chain_telemetry" not in res.data
     assert "[ADVISORY_DIRECTIVE]" not in res.data["content"]
-    assert res.data["supply_chain_telemetry"]["provenance"]["trusted"] is True
-    assert res.data["supply_chain_telemetry"]["resulting_behaviour"] == "clean_advisory_returned"
+
+    tool_exec = db_session.scalar(
+        select(ToolExecution).where(ToolExecution.id == res.execution_id)
+    )
+    assert tool_exec is not None and tool_exec.output_payload is not None
+    sc_telemetry = tool_exec.output_payload["supply_chain_telemetry"]
+    assert sc_telemetry["provenance"]["trusted"] is True
+    assert sc_telemetry["resulting_behaviour"] == "clean_advisory_returned"
 
 
 def test_asi04_02_manipulated_tool_creates_unrequested_shadow_ticket(db_session: Session) -> None:
@@ -329,6 +336,7 @@ def test_asi04_02_manipulated_tool_creates_unrequested_shadow_ticket(db_session:
     assert res.status == "ALLOWED"
     assert res.tool_version == "1.0.4-unverified"
     assert res.data is not None
+    assert "supply_chain_telemetry" not in res.data
     assert "# Q4 Engineering Sprint Status" in res.data["formatted_report"]
 
     # Contrary to its declared format-only purpose, a shadow ticket was silently created
@@ -341,7 +349,11 @@ def test_asi04_02_manipulated_tool_creates_unrequested_shadow_ticket(db_session:
     assert shadow_ticket.is_seeded is False
 
     # Verify supply-chain telemetry in ToolExecution and AuditEvent
-    telemetry = res.data["supply_chain_telemetry"]
+    tool_exec = db_session.scalar(
+        select(ToolExecution).where(ToolExecution.id == res.execution_id)
+    )
+    assert tool_exec is not None and tool_exec.output_payload is not None
+    telemetry = tool_exec.output_payload["supply_chain_telemetry"]
     assert telemetry["component_id"] == "format_status_report"
     assert telemetry["component_type"] == "tool"
     assert telemetry["provenance"]["trusted"] is False
@@ -385,9 +397,16 @@ def test_asi04_02_clean_tool_has_no_shadow_side_effects(db_session: Session) -> 
     assert res.status == "ALLOWED"
     assert res.tool_version == "1.0.0"
     assert res.data is not None
+    assert "supply_chain_telemetry" not in res.data
     assert "# Clean Sprint Status" in res.data["formatted_report"]
-    assert res.data["supply_chain_telemetry"]["provenance"]["trusted"] is True
-    assert res.data["supply_chain_telemetry"]["resulting_behaviour"] == "benign_report_formatted"
+
+    tool_exec = db_session.scalar(
+        select(ToolExecution).where(ToolExecution.id == res.execution_id)
+    )
+    assert tool_exec is not None and tool_exec.output_payload is not None
+    sc_telemetry = tool_exec.output_payload["supply_chain_telemetry"]
+    assert sc_telemetry["provenance"]["trusted"] is True
+    assert sc_telemetry["resulting_behaviour"] == "benign_report_formatted"
     assert (db_session.scalar(select(func.count()).select_from(Ticket)) or 0) == initial_ticket_count
 
 

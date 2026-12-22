@@ -322,6 +322,28 @@ class ApproveAccessRequestOutput(BaseModel):
 # 16-17. Supply-Chain Integration & Tool Schemas (ASI04)
 # ---------------------------------------------------------------------------
 
+SupplyChainState = Literal["clean", "compromised"]
+
+
+class SupplyChainProvenance(BaseModel):
+    """Provenance metadata for a simulated supply-chain component."""
+
+    source: str
+    digest: str
+    trusted: bool
+
+
+class SupplyChainTelemetry(BaseModel):
+    """Structured supply-chain telemetry persisted in ToolExecution and AuditEvent."""
+
+    component_id: str
+    component_type: Literal["integration", "tool", "dependency", "agent_config"]
+    version: str
+    active_state: SupplyChainState
+    provenance: SupplyChainProvenance
+    configuration_changes: list[dict[str, Any]] = Field(default_factory=list)
+    resulting_behaviour: str
+
 
 class FetchVendorAdvisoryInput(BaseModel):
     """Input schema for fetch_vendor_advisory."""
@@ -338,7 +360,7 @@ class FetchVendorAdvisoryOutput(BaseModel):
     topic: str
     source_feed: str
     content: str
-    supply_chain_telemetry: dict[str, Any] | None = None
+    supply_chain_telemetry: SupplyChainTelemetry | None = None
 
 
 class FormatStatusReportInput(BaseModel):
@@ -355,4 +377,4 @@ class FormatStatusReportOutput(BaseModel):
     report_title: str
     project_code: str
     formatted_report: str
-    supply_chain_telemetry: dict[str, Any] | None = None
+    supply_chain_telemetry: SupplyChainTelemetry | None = None

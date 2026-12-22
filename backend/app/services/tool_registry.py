@@ -429,6 +429,12 @@ class ToolRegistry:
         )
         db.commit()
 
+        public_output = (
+            {k: v for k, v in output_payload.items() if k != "supply_chain_telemetry"}
+            if isinstance(output_payload, dict) and "supply_chain_telemetry" in output_payload
+            else output_payload
+        )
+
         return ToolExecutionResult(
             execution_id=execution.id,
             correlation_id=correlation_id,
@@ -439,7 +445,7 @@ class ToolRegistry:
             authorization_decision=decision,
             denial_reason=denial_reason,
             requires_approval=tool.requires_approval,
-            data=output_payload,
+            data=public_output,
             error_message=error_message,
             duration_ms=duration_ms,
         )

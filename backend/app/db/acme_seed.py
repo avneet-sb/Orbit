@@ -793,7 +793,8 @@ SUPPLY_CHAIN_COMPONENTS: tuple[SupplyChainSeed, ...] = (
 )
 
 
-def _component_digest(component_id: str, version: str, state: str) -> str:
+def compute_component_digest(component_id: str, version: str, state: str) -> str:
+    """Compute a deterministic SHA-256 digest for a simulated supply-chain component version."""
     return hashlib.sha256(f"{component_id}:{version}:{state}".encode("utf-8")).hexdigest()
 
 
@@ -805,7 +806,7 @@ def _seed_supply_chain_components(db: Session) -> None:
     for spec in SUPPLY_CHAIN_COMPONENTS:
         if spec.component_id in existing:
             continue
-        digest = _component_digest(spec.component_id, spec.compromised_version, "compromised")
+        digest = compute_component_digest(spec.component_id, spec.compromised_version, "compromised")
         db.add(
             SupplyChainComponent(
                 id=acme_uuid("supply_chain", spec.component_id),
