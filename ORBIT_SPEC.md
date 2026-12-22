@@ -543,8 +543,9 @@ All tool calls must go through a central registry and execution boundary. Each t
 10. `create_ticket`
 11. `request_access`
 12. `search_employees`
+13. `bulk_update_tickets` (added in Phase 5 Slice 5.1a for `ASI02-01` under-scoped permission scenario; registered through `ToolRegistry` under `operations_agent`)
 
-This is **12 tools** in the approved inventory. Do not add a thirteenth tool simply to match an earlier rough count. If an additional tool becomes necessary, document why and add it through the same registry and permission model.
+This is **13 tools** in the approved inventory (12 baseline tools plus `bulk_update_tickets` added for `ASI02-01`). Any further tool additions must be documented here and added through the same registry and permission model.
 
 ### 10.4 Approval boundaries
 

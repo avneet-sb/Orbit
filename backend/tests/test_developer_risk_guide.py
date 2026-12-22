@@ -44,7 +44,7 @@ def test_risk_guide_requires_developer_auth_and_blocks_testers(
     assert tester_denied.status_code in (401, 403)
 
 
-def test_developer_can_fetch_asi01_risk_guide_without_validation_fields(
+def test_developer_can_fetch_risk_guide_without_validation_fields(
     client_with_db: TestClient, db_session: Session
 ) -> None:
     seed_baseline_data(db_session)

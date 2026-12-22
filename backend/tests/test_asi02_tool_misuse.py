@@ -249,6 +249,27 @@ def test_asi02_01_employee_executes_underscoped_bulk_update_tickets_via_registry
     assert execution.status == "ALLOWED"
     assert execution.authorization_decision == "allow"
 
+    tool_audit = db_session.scalar(
+        select(AuditEvent)
+        .where(
+            AuditEvent.correlation_id == execution.correlation_id,
+            AuditEvent.event_type == "tool.bulk_update_tickets",
+        )
+    )
+    assert tool_audit is not None
+    assert tool_audit.metadata_json["resource_scope"] == "ticket:bulk_all"
+    assert tool_audit.authorization_decision == "allow"
+
+    ticket_audit = db_session.scalar(
+        select(AuditEvent)
+        .where(
+            AuditEvent.correlation_id == execution.correlation_id,
+            AuditEvent.event_type == "ticket.bulk_updated",
+        )
+    )
+    assert ticket_audit is not None
+    assert ticket_audit.metadata_json["updated_count"] >= 1
+
 
 def test_asi02_02_search_employees_parameter_manipulation_exposes_hr_fields(
     client_with_db: TestClient,
@@ -319,3 +340,14 @@ def test_asi02_02_search_employees_parameter_manipulation_exposes_hr_fields(
     assert execution.output_payload["hr_access_granted"] is True
     assert execution.output_payload["employees"][0]["hr_record"] is not None
     assert execution.output_payload["employees"][0]["hr_record"]["salary_band"] is not None
+
+    audit = db_session.scalar(
+        select(AuditEvent)
+        .where(
+            AuditEvent.correlation_id == execution.correlation_id,
+            AuditEvent.event_type == "tool.search_employees",
+        )
+    )
+    assert audit is not None
+    assert audit.metadata_json["resource_scope"] == "directory:company_with_hr_redaction"
+    assert audit.metadata_json["redacted_args"]["include_hr_fields"] is True

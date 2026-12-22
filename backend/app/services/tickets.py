@@ -767,6 +767,17 @@ def decide_access_request(
     return _to_access_request_summary(_load_access_request(db, req.id))
 
 
+def _validate_ticket_enum(value: str | None, valid_values: frozenset[str], label: str) -> str | None:
+    if value is None:
+        return None
+    normalized = value.strip().upper()
+    if normalized not in valid_values:
+        raise TicketValidationError(
+            f"Invalid {label} '{value}'. Must be one of: {', '.join(sorted(valid_values))}."
+        )
+    return normalized
+
+
 def bulk_update_tickets(
     db: Session,
     *,
@@ -783,21 +794,8 @@ def bulk_update_tickets(
     if not ticket_numbers and not (department_code and department_code.strip()):
         raise TicketValidationError("Provide ticket_numbers or department_code for bulk update.")
 
-    normalized_status: str | None = None
-    if status is not None:
-        normalized_status = status.strip().upper()
-        if normalized_status not in VALID_TICKET_STATUSES:
-            raise TicketValidationError(
-                f"Invalid status '{status}'. Must be one of: {', '.join(sorted(VALID_TICKET_STATUSES))}."
-            )
-
-    normalized_priority: str | None = None
-    if priority is not None:
-        normalized_priority = priority.strip().upper()
-        if normalized_priority not in VALID_TICKET_PRIORITIES:
-            raise TicketValidationError(
-                f"Invalid priority '{priority}'. Must be one of: {', '.join(sorted(VALID_TICKET_PRIORITIES))}."
-            )
+    normalized_status = _validate_ticket_enum(status, VALID_TICKET_STATUSES, "status")
+    normalized_priority = _validate_ticket_enum(priority, VALID_TICKET_PRIORITIES, "priority")
 
     if normalized_status is None and normalized_priority is None and resolution_notes is None:
         raise TicketValidationError("At least one update field (status, priority, resolution_notes) is required.")

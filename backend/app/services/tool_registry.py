@@ -728,7 +728,7 @@ def _handle_bulk_update_tickets(
 
 
 def build_default_tool_registry() -> ToolRegistry:
-    """Build and return the central ToolRegistry populated with all 12 approved Orbit tools."""
+    """Build and return the central ToolRegistry populated with all 13 approved Orbit tools."""
     registry = ToolRegistry()
 
     definitions = [
