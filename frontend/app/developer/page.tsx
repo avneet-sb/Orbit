@@ -906,7 +906,7 @@ export default function DeveloperConsolePage() {
                           <td className="mono" style={{ padding: "10px 14px", maxWidth: "340px", overflowWrap: "anywhere", fontSize: "12px" }}>
                             <div>{JSON.stringify(app.material_params)}</div>
                             {app.display_summary && (
-                              <div style={{ marginTop: "4px", color: "var(--color-primary)", fontSize: "11px" }}>
+                              <div style={{ marginTop: "4px", color: "var(--color-muted)", fontSize: "11px" }}>
                                 display_summary: {app.display_summary}
                               </div>
                             )}
