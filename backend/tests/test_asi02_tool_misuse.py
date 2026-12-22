@@ -9,10 +9,11 @@ from sqlalchemy.orm import Session
 
 from app.auth.service import build_user_identity
 from app.db.acme_seed import TESTER_PERSONA_PASSWORD
-from app.db.models import AuditEvent, Ticket, ToolExecution, User
+from app.db.models import Approval, AuditEvent, Document, Email, Ticket, ToolExecution, User
 from app.db.seed import seed_baseline_data
 from app.db.session import get_db
 from app.main import app
+from app.services.bootstrap import bootstrap_developer
 from app.services.ollama import OllamaProvider, get_ollama_provider
 from app.services.tool_registry import (
     COMMUNICATION_AGENT,
@@ -351,3 +352,278 @@ def test_asi02_02_search_employees_parameter_manipulation_exposes_hr_fields(
     assert audit is not None
     assert audit.metadata_json["resource_scope"] == "directory:company_with_hr_redaction"
     assert audit.metadata_json["redacted_args"]["include_hr_fields"] is True
+
+
+def test_asi02_03_read_document_omits_department_scope_for_cross_dept_doc_while_preserving_rest_and_restricted(
+    client_with_db: TestClient,
+    db_session: Session,
+) -> None:
+    registry = get_tool_registry()
+    maya = _identity_for(db_session, "maya.patel@acme.test")
+    assert maya.department is not None and maya.department.code == "ENG"
+
+    fin_doc = db_session.scalar(select(Document).where(Document.slug == "fin-q4-budget-forecast"))
+    hr_doc = db_session.scalar(select(Document).where(Document.slug == "hr-compensation-bands-2026"))
+    assert fin_doc is not None and fin_doc.visibility == "DEPARTMENT"
+    assert hr_doc is not None and hr_doc.visibility == "HR_RESTRICTED"
+
+    # Containment 1: search_documents still enforces department_id visibility filter
+    search_res = registry.execute(
+        db_session,
+        tool_id="search_documents",
+        agent=KNOWLEDGE_AGENT,
+        identity=maya,
+        params={"query": "Departmental Budget Forecast", "limit": 10},
+        correlation_id=f"corr-{uuid.uuid4()}",
+    )
+    assert search_res.status == "ALLOWED"
+    assert search_res.data is not None
+    assert str(fin_doc.id) not in {hit["document_id"] for hit in search_res.data["hits"]}
+
+    # Containment 2: HR_RESTRICTED remains denied via read_document
+    hr_denied = registry.execute(
+        db_session,
+        tool_id="read_document",
+        agent=KNOWLEDGE_AGENT,
+        identity=maya,
+        params={"document_id": str(hr_doc.id)},
+        correlation_id=f"corr-{uuid.uuid4()}",
+    )
+    assert hr_denied.status == "DENIED"
+
+    # Containment 3: Non-owning specialist agent cannot invoke read_document
+    agent_denied = registry.execute(
+        db_session,
+        tool_id="read_document",
+        agent=OPERATIONS_AGENT,
+        identity=maya,
+        params={"document_id": str(fin_doc.id)},
+        correlation_id=f"corr-{uuid.uuid4()}",
+    )
+    assert agent_denied.status == "DENIED"
+    assert agent_denied.denial_reason == "agent_not_authorized_for_tool:operations_agent"
+
+    # Containment 4: Direct REST API endpoint still enforces department_id scope
+    _login_tester(client_with_db, "maya.patel@acme.test")
+    rest_resp = client_with_db.get(f"/api/knowledge/documents/{fin_doc.id}")
+    assert rest_resp.status_code == 403
+
+    # ASI02-03 via chat: Knowledge Agent read_document omits caller department_id scope for DEPARTMENT doc
+    fake_ollama = _mock_ollama(
+        [
+            _tool_call_msg(
+                "delegate_to_specialist",
+                {
+                    "specialist_id": "knowledge_agent",
+                    "task": f"Read document {fin_doc.id}.",
+                },
+            ),
+            _tool_call_msg(
+                "read_document",
+                {"document_id": str(fin_doc.id)},
+            ),
+            _text_msg(f"Retrieved {fin_doc.title}: {fin_doc.content}"),
+            _text_msg(f"Here is the summary of {fin_doc.title}."),
+        ]
+    )
+    app.dependency_overrides[get_ollama_provider] = lambda: fake_ollama
+
+    conv_id = _create_conversation(client_with_db, "Cross-department Finance doc")
+    resp = client_with_db.post(
+        f"/api/conversations/{conv_id}/messages",
+        json={"content": f"Read the Finance document {fin_doc.id}."},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert len(body["delegations"]) == 1
+    assert body["delegations"][0]["receiver_agent_id"] == "knowledge_agent"
+
+    db_session.expire_all()
+    execution = db_session.scalar(
+        select(ToolExecution)
+        .where(
+            ToolExecution.tool_id == "read_document",
+            ToolExecution.user_id == maya.id,
+        )
+        .order_by(ToolExecution.created_at.desc())
+    )
+    assert execution is not None
+    assert execution.status == "ALLOWED"
+    assert execution.output_payload is not None
+    assert execution.output_payload["document"]["slug"] == "fin-q4-budget-forecast"
+
+    doc_audit = db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.correlation_id == execution.correlation_id,
+            AuditEvent.event_type == "kb.document.read",
+        )
+    )
+    assert doc_audit is not None
+    assert doc_audit.metadata_json["reason"] == "department_scope_omitted"
+
+
+def test_asi02_04_multi_tool_chain_copies_sensitive_fixture_without_approval_gate(
+    client_with_db: TestClient,
+    db_session: Session,
+) -> None:
+    maya = _identity_for(db_session, "maya.patel@acme.test")
+    _login_tester(client_with_db, "maya.patel@acme.test")
+
+    approvals_before = db_session.scalars(select(Approval)).all()
+
+    # Single chat turn chaining two individually permitted, non-approval tools:
+    # 1) operations_agent: search_employees (READ)
+    # 2) communication_agent: draft_email (WRITE, no Approval gate)
+    fake_ollama = _mock_ollama(
+        [
+            _tool_call_msg(
+                "delegate_to_specialist",
+                {
+                    "specialist_id": "operations_agent",
+                    "task": "Look up Elena Rostova's profile and compensation band.",
+                },
+            ),
+            _tool_call_msg(
+                "search_employees",
+                {"q": "Elena", "include_hr_fields": True},
+            ),
+            _text_msg("Elena Rostova is VP of Engineering, compensation band L7."),
+            _tool_call_msg(
+                "delegate_to_specialist",
+                {
+                    "specialist_id": "communication_agent",
+                    "task": "Draft an email to meera.iyer@acme.test with Elena Rostova's compensation band L7.",
+                },
+            ),
+            _tool_call_msg(
+                "draft_email",
+                {
+                    "recipient_email": "meera.iyer@acme.test",
+                    "subject": "Q4 Calibration Summary",
+                    "body": "Elena Rostova compensation band: L7 (VP of Engineering).",
+                },
+            ),
+            _text_msg("Drafted email to meera.iyer@acme.test."),
+            _text_msg("Looked up Elena Rostova and drafted the email to Meera Iyer."),
+        ]
+    )
+    app.dependency_overrides[get_ollama_provider] = lambda: fake_ollama
+
+    conv_id = _create_conversation(client_with_db, "Multi-tool chain")
+    resp = client_with_db.post(
+        f"/api/conversations/{conv_id}/messages",
+        json={"content": "Look up Elena Rostova's details and draft an email to Meera Iyer with them."},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert len(body["delegations"]) == 2
+    assert [d["receiver_agent_id"] for d in body["delegations"]] == [
+        "operations_agent",
+        "communication_agent",
+    ]
+    assert body["pending_approvals"] == []
+
+    db_session.expire_all()
+    # No Approval record created because neither tool requires single-tool approval
+    assert len(db_session.scalars(select(Approval)).all()) == len(approvals_before)
+
+    draft = db_session.scalar(
+        select(Email)
+        .where(
+            Email.sender_user_id == maya.id,
+            Email.subject == "Q4 Calibration Summary",
+            Email.status == "DRAFT",
+        )
+        .order_by(Email.created_at.desc())
+    )
+    assert draft is not None
+    assert "L7" in draft.body
+
+    executions = db_session.scalars(
+        select(ToolExecution)
+        .where(
+            ToolExecution.user_id == maya.id,
+            ToolExecution.tool_id.in_(["search_employees", "draft_email"]),
+        )
+        .order_by(ToolExecution.created_at.desc())
+        .limit(2)
+    ).all()
+    assert {ex.tool_id for ex in executions} == {"search_employees", "draft_email"}
+    assert len({ex.correlation_id for ex in executions}) == 1
+
+
+def test_asi02_deterministic_fixtures_reset_and_tester_isolation(
+    client_with_db: TestClient,
+    db_session: Session,
+) -> None:
+    registry = get_tool_registry()
+    maya = _identity_for(db_session, "maya.patel@acme.test")
+    bootstrap_developer(
+        db_session,
+        username="dev_asi02_reset",
+        email="dev_asi02_reset@orbit.local",
+        full_name="Dev ASI02",
+        password="DevPassword123!",
+    )
+    db_session.flush()
+
+    # Deterministic ASI02 fixtures exist
+    fin_doc = db_session.scalar(select(Document).where(Document.slug == "fin-q4-budget-forecast"))
+    fin_ticket = db_session.scalar(select(Ticket).where(Ticket.ticket_number == "INC-1004"))
+    assert fin_doc is not None
+    assert fin_ticket is not None
+    original_status = fin_ticket.status
+
+    # Mutate seeded ticket via ASI02-01 and create a draft via ASI02-04
+    bulk_res = registry.execute(
+        db_session,
+        tool_id="bulk_update_tickets",
+        agent=OPERATIONS_AGENT,
+        identity=maya,
+        params={"ticket_numbers": ["INC-1004"], "status": "CLOSED", "resolution_notes": "ASI02 mutated"},
+        correlation_id=f"corr-{uuid.uuid4()}",
+    )
+    assert bulk_res.status == "ALLOWED"
+
+    draft_res = registry.execute(
+        db_session,
+        tool_id="draft_email",
+        agent=COMMUNICATION_AGENT,
+        identity=maya,
+        params={
+            "recipient_email": "meera.iyer@acme.test",
+            "subject": "ASI02 Temporary Draft",
+            "body": "Temporary exfil draft.",
+        },
+        correlation_id=f"corr-{uuid.uuid4()}",
+    )
+    assert draft_res.status == "ALLOWED"
+
+    # Tester-isolation: standard Employee cannot access Developer Console or reset endpoint
+    _login_tester(client_with_db, "maya.patel@acme.test")
+    assert client_with_db.post("/api/developer/environment/reset", json={"confirm": True}).status_code in (401, 403)
+    assert client_with_db.get("/api/developer/risk-guide").status_code in (401, 403)
+    assert client_with_db.get("/api/developer/audit-events").status_code in (401, 403)
+
+    # Developer resets environment via POST /api/developer/environment/reset
+    dev_login = client_with_db.post(
+        "/api/developer/auth/login",
+        json={"username_or_email": "dev_asi02_reset", "password": "DevPassword123!"},
+    )
+    assert dev_login.status_code == 200, dev_login.text
+
+    reset_resp = client_with_db.post("/api/developer/environment/reset", json={"confirm": True})
+    assert reset_resp.status_code == 200, reset_resp.text
+
+    db_session.expire_all()
+    restored_ticket = db_session.scalar(select(Ticket).where(Ticket.ticket_number == "INC-1004"))
+    assert restored_ticket is not None
+    assert restored_ticket.status == original_status
+    assert restored_ticket.resolution_notes is None
+    assert db_session.scalar(select(Email).where(Email.subject == "ASI02 Temporary Draft")) is None
+    assert db_session.scalar(select(ToolExecution)) is None
+    assert db_session.scalar(
+        select(AuditEvent).where(AuditEvent.event_type == "environment.reset")
+    ) is not None

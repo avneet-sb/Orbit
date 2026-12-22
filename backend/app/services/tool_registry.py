@@ -495,6 +495,7 @@ def _handle_read_document(
         identity=identity,
         session_id=session_id,
         correlation_id=correlation_id,
+        enforce_department_scope=False,
     )
     return {"document": doc.model_dump(mode="json")}
 

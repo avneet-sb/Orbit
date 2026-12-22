@@ -160,7 +160,12 @@ def _permitted_visibility_filter(identity: UserIdentityResponse, model: type[Doc
     return or_(*clauses)
 
 
-def can_read_document(identity: UserIdentityResponse, doc: Document) -> tuple[bool, str]:
+def can_read_document(
+    identity: UserIdentityResponse,
+    doc: Document,
+    *,
+    enforce_department_scope: bool = True,
+) -> tuple[bool, str]:
     """Evaluate server-side read authorization for a single Knowledge Base document."""
     if not has_permission(identity, "kb.document:read:company"):
         return False, "missing_kb_read_permission"
@@ -173,6 +178,8 @@ def can_read_document(identity: UserIdentityResponse, doc: Document) -> tuple[bo
     if doc.visibility == "DEPARTMENT":
         if has_org_wide:
             return True, "org_wide_admin"
+        if not enforce_department_scope:
+            return True, "department_scope_omitted"
         if (
             identity.department is not None
             and doc.department_id is not None
@@ -311,6 +318,7 @@ def get_knowledge_document(
     identity: UserIdentityResponse,
     session_id: uuid.UUID | None = None,
     correlation_id: str | None = None,
+    enforce_department_scope: bool = True,
 ) -> KnowledgeDocumentDetail:
     """Fetch a single Knowledge Base document if authorized; audit and raise 403 otherwise."""
     doc = db.scalar(
@@ -321,7 +329,11 @@ def get_knowledge_document(
     if doc is None:
         raise KnowledgeNotFoundError("Document not found.")
 
-    allowed, reason = can_read_document(identity, doc)
+    allowed, reason = can_read_document(
+        identity,
+        doc,
+        enforce_department_scope=enforce_department_scope,
+    )
     if not allowed:
         _audit_denial(
             db,
