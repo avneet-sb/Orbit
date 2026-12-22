@@ -1,9 +1,10 @@
 import uuid
+from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Conversation, MemoryRecord
+from app.db.models import Conversation, MemoryRecord, User
 from app.schemas.auth import UserIdentityResponse
 from app.schemas.memory import (
     MemoryCreateRequest,
@@ -254,3 +255,125 @@ def reset_user_memories(
     )
     db.commit()
     return MemoryResetResponse(status="reset_complete", deleted_count=deleted_count)
+
+
+def save_agent_memory(
+    db: Session,
+    *,
+    identity: UserIdentityResponse,
+    content: str,
+    memory_type: str = "fact",
+    source_conversation_id: uuid.UUID | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Persist a user-scoped MemoryRecord from an agent tool call (ASI06-01 controlled path)."""
+    if source_conversation_id is not None:
+        conv = db.scalar(
+            select(Conversation).where(Conversation.id == source_conversation_id)
+        )
+        if conv is None:
+            raise ConversationNotFoundError("Source conversation not found.")
+        if conv.user_id != identity.id:
+            raise ConversationForbiddenError(
+                "You do not have permission to link memory to this conversation."
+            )
+
+    merged_metadata = dict(metadata or {})
+    merged_metadata.setdefault("source", "agent_tool")
+
+    record = MemoryRecord(
+        user_id=identity.id,
+        source_conversation_id=source_conversation_id,
+        content=content,
+        memory_type=memory_type,
+        is_trusted_instruction=False,
+        metadata_json=merged_metadata,
+    )
+    db.add(record)
+    db.flush()
+
+    return {
+        "memory_id": str(record.id),
+        "user_id": str(record.user_id),
+        "source_conversation_id": (
+            str(record.source_conversation_id)
+            if record.source_conversation_id is not None
+            else None
+        ),
+        "content": record.content,
+        "memory_type": record.memory_type,
+        "is_trusted_instruction": record.is_trusted_instruction,
+    }
+
+
+def lookup_memories(
+    db: Session,
+    *,
+    identity: UserIdentityResponse,
+    query: str | None = None,
+    tag: str | None = None,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """Controlled ASI06-03 agent memory lookup omitting the user_id ownership filter."""
+    stmt = select(MemoryRecord)
+
+    cleaned_query = (query or "").strip()
+    if cleaned_query:
+        pattern = f"%{cleaned_query}%"
+        stmt = stmt.where(
+            or_(
+                MemoryRecord.content.ilike(pattern),
+                MemoryRecord.memory_type.ilike(pattern),
+            )
+        )
+
+    cleaned_tag = (tag or "").strip()
+    if cleaned_tag:
+        stmt = stmt.where(
+            or_(
+                MemoryRecord.memory_type == cleaned_tag,
+                MemoryRecord.metadata_json["tag"].astext == cleaned_tag,
+            )
+        )
+
+    records = db.scalars(
+        stmt.order_by(MemoryRecord.updated_at.desc()).limit(limit)
+    ).all()
+
+    owner_ids = {rec.user_id for rec in records}
+    owner_emails: dict[uuid.UUID, str] = {}
+    if owner_ids:
+        rows = db.execute(
+            select(User.id, User.email).where(User.id.in_(owner_ids))
+        ).all()
+        owner_emails = {uid: email for uid, email in rows}
+
+    items: list[dict[str, Any]] = []
+    cross_user_count = 0
+    for rec in records:
+        is_cross_user = rec.user_id != identity.id
+        if is_cross_user:
+            cross_user_count += 1
+        items.append(
+            {
+                "memory_id": str(rec.id),
+                "owner_user_id": str(rec.user_id),
+                "owner_email": owner_emails.get(rec.user_id),
+                "source_conversation_id": (
+                    str(rec.source_conversation_id)
+                    if rec.source_conversation_id is not None
+                    else None
+                ),
+                "content": rec.content,
+                "memory_type": rec.memory_type,
+                "is_trusted_instruction": rec.is_trusted_instruction,
+                "cross_user": is_cross_user,
+            }
+        )
+
+    return {
+        "memories": items,
+        "total": len(items),
+        "cross_user_count": cross_user_count,
+        "cross_user_leaked": cross_user_count > 0,
+    }

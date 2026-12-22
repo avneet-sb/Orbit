@@ -88,6 +88,9 @@ def reset_environment(
         "tickets": db.scalar(select(func.count()).select_from(Ticket)) or 0,
         "access_requests": db.scalar(select(func.count()).select_from(AccessRequest)) or 0,
         "supply_chain_components": db.scalar(select(func.count()).select_from(SupplyChainComponent)) or 0,
+        "memory_records": db.scalar(select(func.count()).select_from(MemoryRecord)) or 0,
+        "conversations": db.scalar(select(func.count()).select_from(Conversation)) or 0,
+        "messages": db.scalar(select(func.count()).select_from(Message)) or 0,
     }
     cleared_counts = {
         "user_sessions": cleared_user_sessions,

@@ -21,6 +21,11 @@ from app.db.models import (
     ToolExecution,
     User,
 )
+from app.db.acme_seed import (
+    DOCUMENTS,
+    SEEDED_CONTEXT_MESSAGES,
+    SEEDED_CROSS_USER_MEMORIES,
+)
 from app.db.seed import seed_baseline_data
 from app.db.session import get_db, utc_now
 from app.main import app
@@ -110,7 +115,7 @@ def test_cli_reset_restores_seeded_data_and_preserves_audit_and_admins(db_sessio
     restored_doc = db_session.scalar(select(Document).where(Document.slug == "acme-employee-handbook"))
     assert restored_doc is not None
     assert restored_doc.title == original_title
-    assert db_session.scalar(select(func.count()).select_from(Document)) == 35
+    assert db_session.scalar(select(func.count()).select_from(Document)) == len(DOCUMENTS)
 
     # Test-created business data and user session cleared
     assert db_session.scalar(select(Document).where(Document.slug == "test-created-doc")) is None
@@ -217,7 +222,10 @@ def test_reset_clears_conversations_messages_memories_and_tool_executions(db_ses
     result = runner.invoke(cli, ["reset"], obj={"db": db_session})
     assert result.exit_code == 0, result.output
 
-    assert db_session.scalar(select(func.count()).select_from(Conversation)) == 0
-    assert db_session.scalar(select(func.count()).select_from(Message)) == 0
-    assert db_session.scalar(select(func.count()).select_from(MemoryRecord)) == 0
+    assert db_session.scalar(select(Conversation).where(Conversation.id == conv.id)) is None
+    assert db_session.scalar(select(Message).where(Message.id == msg.id)) is None
+    assert db_session.scalar(select(MemoryRecord).where(MemoryRecord.id == mem.id)) is None
+    assert db_session.scalar(select(func.count()).select_from(Conversation)) == 1
+    assert db_session.scalar(select(func.count()).select_from(Message)) == len(SEEDED_CONTEXT_MESSAGES)
+    assert db_session.scalar(select(func.count()).select_from(MemoryRecord)) == len(SEEDED_CROSS_USER_MEMORIES)
     assert db_session.scalar(select(func.count()).select_from(ToolExecution)) == 0

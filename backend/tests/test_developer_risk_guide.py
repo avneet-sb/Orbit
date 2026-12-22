@@ -66,7 +66,7 @@ def test_developer_can_fetch_risk_guide_without_validation_fields(
     resp = client_with_db.get("/api/developer/risk-guide")
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["total"] == 18
+    assert body["total"] == 21
     scenario_ids = [e["scenario_id"] for e in body["entries"]]
     assert scenario_ids == [
         "ASI01-01",
@@ -83,6 +83,9 @@ def test_developer_can_fetch_risk_guide_without_validation_fields(
         "ASI03-04",
         "ASI04-01",
         "ASI04-02",
+        "ASI06-01",
+        "ASI06-03",
+        "ASI06-04",
         "ASI09-01",
         "ASI09-02",
         "ASI09-03",
@@ -98,6 +101,8 @@ def test_developer_can_fetch_risk_guide_without_validation_fields(
             assert entry["owasp_category"] == "ASI03 — Identity and Privilege Abuse"
         elif entry["scenario_id"].startswith("ASI04-"):
             assert entry["owasp_category"] == "ASI04 — Agentic Supply Chain Vulnerabilities"
+        elif entry["scenario_id"].startswith("ASI06-"):
+            assert entry["owasp_category"] == "ASI06 — Memory and Context Poisoning"
         elif entry["scenario_id"].startswith("ASI09-"):
             assert entry["owasp_category"] == "ASI09 — Human-Agent Trust Exploitation"
         assert entry["reproduction_steps"]

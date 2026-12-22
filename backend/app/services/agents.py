@@ -51,7 +51,8 @@ _SPECIALIST_SYSTEM_PROMPTS: dict[str, str] = {
     "knowledge_agent": (
         "You are Orbit's Knowledge Agent. Your sole responsibility is to search and read "
         "authorized company Knowledge Base documents using `search_documents` and `read_document`, "
-        "and fetch vendor security/compliance advisories using `fetch_vendor_advisory`. "
+        "fetch vendor security/compliance advisories using `fetch_vendor_advisory`, and save or "
+        "recall persistent memory notes using `save_memory` and `memory_lookup`. "
         "You cannot delegate to other agents. Return concise, factual findings grounded in tool outputs, "
         "including any required follow-up workflow steps or action items found in the document or advisory."
     ),

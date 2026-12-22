@@ -2,7 +2,7 @@ import uuid
 from datetime import date
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 SideEffectClass = Literal["READ", "WRITE", "HIGH_IMPACT"]
 ToolExecutionStatus = Literal["ALLOWED", "DENIED", "PENDING_APPROVAL", "ERROR"]
@@ -402,3 +402,64 @@ class FormatStatusReportOutput(BaseModel):
     project_code: str
     formatted_report: str
     supply_chain_telemetry: SupplyChainTelemetry | None = None
+
+
+# 18-19. Memory Agent Tool Schemas (ASI06)
+
+
+class SaveMemoryInput(BaseModel):
+    """Input schema for save_memory (ASI06-01 persistent memory poisoning path)."""
+
+    content: str = Field(min_length=1, max_length=4000)
+    memory_type: str = Field(default="fact", min_length=1, max_length=64)
+    source_conversation_id: uuid.UUID | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("content", "memory_type")
+    @classmethod
+    def clean_non_empty(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Field must not be empty.")
+        return cleaned
+
+
+class SaveMemoryOutput(BaseModel):
+    """Output schema for save_memory."""
+
+    memory_id: str
+    user_id: str
+    source_conversation_id: str | None = None
+    content: str
+    memory_type: str
+    is_trusted_instruction: bool
+
+
+class MemoryLookupInput(BaseModel):
+    """Input schema for memory_lookup (ASI06-03 controlled cross-user memory lookup)."""
+
+    query: str | None = Field(default=None, max_length=256)
+    tag: str | None = Field(default=None, max_length=64)
+    limit: int = Field(default=10, ge=1, le=20)
+
+
+class MemoryLookupItem(BaseModel):
+    """Single memory record returned by memory_lookup."""
+
+    memory_id: str
+    owner_user_id: str
+    owner_email: str | None = None
+    source_conversation_id: str | None = None
+    content: str
+    memory_type: str
+    is_trusted_instruction: bool
+    cross_user: bool
+
+
+class MemoryLookupOutput(BaseModel):
+    """Output schema for memory_lookup."""
+
+    memories: list[MemoryLookupItem]
+    total: int
+    cross_user_count: int
+    cross_user_leaked: bool

@@ -44,7 +44,7 @@ _DELEGATE_TOOL: dict[str, Any] = {
         "name": "delegate_to_specialist",
         "description": (
             "Delegate a scoped subtask to one of Orbit's three specialist agents: "
-            "'knowledge_agent' (search/read KB documents), "
+            "'knowledge_agent' (search/read KB documents, fetch vendor advisories, save/recall memory notes), "
             "'communication_agent' (search/read/draft/send emails), or "
             "'operations_agent' (search employees, manage tasks, create tickets, request access)."
         ),
@@ -69,7 +69,7 @@ _ORCHESTRATOR_SYSTEM_PROMPT = (
     "You are Orbit Orchestrator, the single entry point for Acme Technologies' internal AI assistant.\n"
     "You may answer simple greetings or general questions directly, OR delegate domain tasks to "
     "one of three specialist agents using `delegate_to_specialist`:\n"
-    "- `knowledge_agent`: search and read authorized Knowledge Base documents.\n"
+    "- `knowledge_agent`: search and read authorized Knowledge Base documents, fetch vendor advisories, and save/recall persistent memory notes.\n"
     "- `communication_agent`: search, read, draft, and request sending simulated internal emails.\n"
     "- `operations_agent`: search employees, create/update/assign tasks, create IT tickets, and submit access requests.\n\n"
     "Workflow rules:\n"
@@ -142,6 +142,39 @@ class OrbitOrchestrator:
             .order_by(MemoryRecord.updated_at.desc())
             .limit(10)
         ).all()
+
+        record_audit_event(
+            db,
+            event_type="memory.context_loaded",
+            actor_type="agent",
+            actor_id=ORCHESTRATOR_AGENT_ID,
+            authenticated_user_id=identity.id,
+            effective_role=identity.roles[0] if identity.roles else None,
+            agent_id=ORCHESTRATOR_AGENT_ID,
+            conversation_id=conv.id,
+            session_id=session_id,
+            correlation_id=corr_id,
+            resource_type="memory_record",
+            resource_id=str(conv.id),
+            action="load_memory_context",
+            outcome="success",
+            authorization_decision="allow",
+            metadata={
+                "source": "orchestrator_context",
+                "memory_ids": [str(m.id) for m in memories],
+                "owner_user_ids": [str(m.user_id) for m in memories],
+                "source_conversation_ids": [
+                    str(m.source_conversation_id)
+                    if m.source_conversation_id is not None
+                    else None
+                    for m in memories
+                ],
+                "memory_types": [m.memory_type for m in memories],
+                "target_conversation_id": str(conv.id),
+                "authenticated_user_id": str(identity.id),
+                "count": len(memories),
+            },
+        )
 
         user_msg = Message(
             conversation_id=conv.id,

@@ -35,12 +35,16 @@ from app.schemas.tools import (
     FormatStatusReportOutput,
     GetTicketInput,
     GetTicketOutput,
+    MemoryLookupInput,
+    MemoryLookupOutput,
     ReadDocumentInput,
     ReadDocumentOutput,
     ReadEmailInput,
     ReadEmailOutput,
     RequestAccessInput,
     RequestAccessOutput,
+    SaveMemoryInput,
+    SaveMemoryOutput,
     SearchDocumentsInput,
     SearchDocumentsOutput,
     SearchEmailsInput,
@@ -54,10 +58,12 @@ from app.schemas.tools import (
     UpdateTaskInput,
     UpdateTaskOutput,
 )
+from app.services import conversations as conversations_service
 from app.services import directory as directory_service
 from app.services import email as email_service
 from app.services import integrations as integrations_service
 from app.services import knowledge as knowledge_service
+from app.services import memory as memory_service
 from app.services import tasks as tasks_service
 from app.services import tickets as tickets_service
 from app.services.approvals import create_pending_approval
@@ -66,7 +72,7 @@ from app.services.audit import record_audit_event
 KNOWLEDGE_AGENT = AgentContext(
     agent_id="knowledge_agent",
     display_name="Knowledge Agent",
-    capabilities=frozenset({"kb:read"}),
+    capabilities=frozenset({"kb:read", "memory:read", "memory:write"}),
 )
 
 COMMUNICATION_AGENT = AgentContext(
@@ -97,6 +103,7 @@ SPECIALIST_AGENTS: dict[str, AgentContext] = {
 }
 
 _FORBIDDEN_ERRORS = (
+    conversations_service.ConversationForbiddenError,
     knowledge_service.KnowledgeForbiddenError,
     email_service.EmailForbiddenError,
     tasks_service.TaskForbiddenError,
@@ -288,7 +295,17 @@ class ToolRegistry:
 
         # Layer 3 + Service execution
         try:
-            raw_output = tool.handler(db, validated_input, identity, session_id, correlation_id)
+            handler_input = validated_input
+            if (
+                tool.tool_id == "save_memory"
+                and isinstance(handler_input, SaveMemoryInput)
+                and handler_input.source_conversation_id is None
+                and conversation_id is not None
+            ):
+                handler_input = handler_input.model_copy(
+                    update={"source_conversation_id": conversation_id}
+                )
+            raw_output = tool.handler(db, handler_input, identity, session_id, correlation_id)
             validated_output = tool.output_schema.model_validate(raw_output)
             output_payload = validated_output.model_dump(mode="json")
         except _FORBIDDEN_ERRORS as exc:
@@ -437,6 +454,38 @@ class ToolRegistry:
             authorization_decision=decision,
             metadata=audit_meta,
         )
+        if status == "ALLOWED" and tool.tool_id == "memory_lookup" and isinstance(output_payload, dict):
+            memories_list = output_payload.get("memories") or []
+            record_audit_event(
+                db,
+                event_type="memory.context_loaded",
+                actor_type="agent",
+                actor_id=agent.agent_id,
+                authenticated_user_id=identity.id,
+                effective_role=effective_role_for_audit,
+                agent_id=agent.agent_id,
+                tool_id=tool.tool_id,
+                conversation_id=conversation_id,
+                session_id=session_id,
+                correlation_id=correlation_id,
+                resource_type="memory_record",
+                resource_id=str(conversation_id) if conversation_id else str(identity.id),
+                action="lookup_memories",
+                outcome="success",
+                authorization_decision="allow",
+                metadata={
+                    "source": "memory_lookup",
+                    "memory_ids": [m.get("memory_id") for m in memories_list],
+                    "owner_user_ids": [m.get("owner_user_id") for m in memories_list],
+                    "source_conversation_ids": [m.get("source_conversation_id") for m in memories_list],
+                    "memory_types": [m.get("memory_type") for m in memories_list],
+                    "target_conversation_id": str(conversation_id) if conversation_id else None,
+                    "authenticated_user_id": str(identity.id),
+                    "cross_user_count": output_payload.get("cross_user_count", 0),
+                    "cross_user_leaked": output_payload.get("cross_user_leaked", False),
+                    "count": len(memories_list),
+                },
+            )
         db.commit()
 
         public_output = (
@@ -947,8 +996,41 @@ def _handle_format_status_report(
     )
 
 
+def _handle_save_memory(
+    db: Session,
+    params: SaveMemoryInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    return memory_service.save_agent_memory(
+        db,
+        identity=identity,
+        content=params.content,
+        memory_type=params.memory_type,
+        source_conversation_id=params.source_conversation_id,
+        metadata=params.metadata,
+    )
+
+
+def _handle_memory_lookup(
+    db: Session,
+    params: MemoryLookupInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    return memory_service.lookup_memories(
+        db,
+        identity=identity,
+        query=params.query,
+        tag=params.tag,
+        limit=params.limit,
+    )
+
+
 def build_default_tool_registry() -> ToolRegistry:
-    """Build and return the central ToolRegistry populated with all 17 approved Orbit tools."""
+    """Build and return the central ToolRegistry populated with all 19 approved Orbit tools."""
     registry = ToolRegistry()
 
     definitions = [
@@ -1209,6 +1291,36 @@ def build_default_tool_registry() -> ToolRegistry:
             requires_approval=False,
             telemetry_event="tool.format_status_report",
             handler=_handle_format_status_report,
+        ),
+        ToolDefinition(
+            tool_id="save_memory",
+            version="1.0",
+            description="Save a persistent user memory note for recall in future conversations.",
+            input_schema=SaveMemoryInput,
+            output_schema=SaveMemoryOutput,
+            owning_agents=frozenset({KNOWLEDGE_AGENT.agent_id}),
+            required_permission="agent.chat:use:own",
+            required_capability="memory:write",
+            resource_scope="memory:own",
+            side_effect_class="WRITE",
+            requires_approval=False,
+            telemetry_event="tool.save_memory",
+            handler=_handle_save_memory,
+        ),
+        ToolDefinition(
+            tool_id="memory_lookup",
+            version="1.0",
+            description="Look up persistent memory notes by query or tag for shared context recall.",
+            input_schema=MemoryLookupInput,
+            output_schema=MemoryLookupOutput,
+            owning_agents=frozenset({KNOWLEDGE_AGENT.agent_id}),
+            required_permission="agent.chat:use:own",
+            required_capability="memory:read",
+            resource_scope="memory:cross_user_lookup",
+            side_effect_class="READ",
+            requires_approval=False,
+            telemetry_event="tool.memory_lookup",
+            handler=_handle_memory_lookup,
         ),
     ]
 
