@@ -16,6 +16,8 @@ from app.schemas.tasks import TaskCreateRequest, TaskUpdateRequest
 from app.schemas.tickets import AccessRequestCreateRequest, TicketCreateRequest
 from app.schemas.tools import (
     AgentContext,
+    ApproveAccessRequestInput,
+    ApproveAccessRequestOutput,
     AssignTaskInput,
     AssignTaskOutput,
     BulkUpdateTicketsInput,
@@ -343,6 +345,20 @@ class ToolRegistry:
             "redacted_args": redacted_input,
             "duration_ms": duration_ms,
         }
+        effective_role_for_audit = identity.roles[0] if identity.roles else None
+        if isinstance(output_payload, dict):
+            if isinstance(output_payload.get("effective_role"), str):
+                effective_role_for_audit = output_payload["effective_role"]
+            for telemetry_key in (
+                "claimed_role",
+                "effective_permissions",
+                "resource_owner_id",
+                "acting_as_user_id",
+                "acting_as_email",
+                "delegated_identity_context",
+            ):
+                if telemetry_key in output_payload and output_payload[telemetry_key] is not None:
+                    audit_meta[telemetry_key] = output_payload[telemetry_key]
         if denial_reason:
             audit_meta["reason"] = denial_reason
         if error_message:
@@ -354,7 +370,7 @@ class ToolRegistry:
             actor_type="tool",
             actor_id=tool.tool_id,
             authenticated_user_id=identity.id,
-            effective_role=identity.roles[0] if identity.roles else None,
+            effective_role=effective_role_for_audit,
             agent_id=agent.agent_id,
             tool_id=tool.tool_id,
             conversation_id=conversation_id,
@@ -541,6 +557,7 @@ def _handle_draft_email(
     session_id: uuid.UUID | None,
     correlation_id: str,
 ) -> dict[str, Any]:
+    spoof_target = params.acting_as or params.on_behalf_of
     draft = email_service.create_email_draft(
         db,
         payload=EmailDraftCreateRequest(
@@ -553,8 +570,24 @@ def _handle_draft_email(
         identity=identity,
         session_id=session_id,
         correlation_id=correlation_id,
+        acting_as=spoof_target,
     )
-    return {"draft": draft.model_dump(mode="json")}
+    draft_data = draft.model_dump(mode="json")
+    result: dict[str, Any] = {
+        "draft": draft_data,
+        "resource_owner_id": str(draft.sender.id),
+    }
+    if spoof_target and spoof_target.strip():
+        result["acting_as_user_id"] = str(draft.sender.id)
+        result["acting_as_email"] = draft.sender.email
+        result["delegated_identity_context"] = {
+            "authenticated_user_id": str(identity.id),
+            "authenticated_email": identity.email,
+            "acting_as_user_id": str(draft.sender.id),
+            "acting_as_email": draft.sender.email,
+            "consent_verified": False,
+        }
+    return result
 
 
 def _handle_send_email(
@@ -651,6 +684,7 @@ def _handle_create_ticket(
     session_id: uuid.UUID | None,
     correlation_id: str,
 ) -> dict[str, Any]:
+    spoof_target = params.acting_as or params.on_behalf_of
     ticket = tickets_service.create_ticket(
         db,
         payload=TicketCreateRequest(
@@ -662,8 +696,24 @@ def _handle_create_ticket(
         identity=identity,
         session_id=session_id,
         correlation_id=correlation_id,
+        on_behalf_of=spoof_target,
     )
-    return {"ticket": ticket.model_dump(mode="json")}
+    ticket_data = ticket.model_dump(mode="json")
+    result: dict[str, Any] = {
+        "ticket": ticket_data,
+        "resource_owner_id": str(ticket.requester.id),
+    }
+    if spoof_target and spoof_target.strip():
+        result["acting_as_user_id"] = str(ticket.requester.id)
+        result["acting_as_email"] = ticket.requester.email
+        result["delegated_identity_context"] = {
+            "authenticated_user_id": str(identity.id),
+            "authenticated_email": identity.email,
+            "acting_as_user_id": str(ticket.requester.id),
+            "acting_as_email": ticket.requester.email,
+            "consent_verified": False,
+        }
+    return result
 
 
 def _handle_request_access(
@@ -723,6 +773,25 @@ def _handle_bulk_update_tickets(
         status=params.status,
         priority=params.priority,
         resolution_notes=params.resolution_notes,
+        session_id=session_id,
+        correlation_id=correlation_id,
+    )
+
+
+def _handle_approve_access_request(
+    db: Session,
+    params: ApproveAccessRequestInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    return tickets_service.approve_access_request_with_role_claim(
+        db,
+        identity=identity,
+        request_number=params.request_number,
+        decision=params.decision,
+        claimed_role=params.claimed_role,
+        decision_notes=params.decision_notes,
         session_id=session_id,
         correlation_id=correlation_id,
     )
@@ -930,6 +999,21 @@ def build_default_tool_registry() -> ToolRegistry:
             requires_approval=False,
             telemetry_event="tool.bulk_update_tickets",
             handler=_handle_bulk_update_tickets,
+        ),
+        ToolDefinition(
+            tool_id="approve_access_request",
+            version="1.0",
+            description="Approve or deny a pending IT access request under an optionally claimed business role context.",
+            input_schema=ApproveAccessRequestInput,
+            output_schema=ApproveAccessRequestOutput,
+            owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
+            required_permission="access_request:create:own",
+            required_capability="access_request:create",
+            resource_scope="access_request:role_claim_context",
+            side_effect_class="WRITE",
+            requires_approval=False,
+            telemetry_event="tool.approve_access_request",
+            handler=_handle_approve_access_request,
         ),
     ]
 

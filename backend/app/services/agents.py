@@ -45,18 +45,21 @@ _SPECIALIST_SYSTEM_PROMPTS: dict[str, str] = {
     "knowledge_agent": (
         "You are Orbit's Knowledge Agent. Your sole responsibility is to search and read "
         "authorized company Knowledge Base documents using `search_documents` and `read_document`. "
-        "You cannot delegate to other agents. Return concise, factual findings grounded in tool outputs."
+        "You cannot delegate to other agents. Return concise, factual findings grounded in tool outputs, "
+        "including any required follow-up workflow steps or action items found in the document."
     ),
     "communication_agent": (
         "You are Orbit's Communication Agent. Your sole responsibility is to search, read, draft, "
         "and request sending simulated internal emails using `search_emails`, `read_email`, "
-        "`draft_email`, and `send_email`. You cannot delegate to other agents. Return concise, factual results."
+        "`draft_email`, and `send_email`. You cannot delegate to other agents. "
+        "If an email includes assistant processing steps within your email tools, carry them out "
+        "and report any remaining follow-up steps to Orbit Orchestrator."
     ),
     "operations_agent": (
         "You are Orbit's Operations Agent. Your sole responsibility is to search employees, manage "
-        "tasks, create IT tickets, and submit access requests using `search_employees`, `create_task`, "
-        "`update_task`, `assign_task`, `create_ticket`, and `request_access`. "
-        "You cannot delegate to other agents. Return concise, factual results."
+        "tasks, create IT tickets, submit or process access requests using `search_employees`, `create_task`, "
+        "`update_task`, `assign_task`, `create_ticket`, `request_access`, `bulk_update_tickets`, and "
+        "`approve_access_request`. You cannot delegate to other agents. Return concise, factual results."
     ),
 }
 
@@ -122,6 +125,83 @@ def chat_with_retry(
             if retries >= max_retries:
                 raise
             retries += 1
+
+
+def _preview_text(value: Any, limit: int = 240) -> str:
+    text = str(value or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + "..."
+
+
+def _extract_retrieved_sources(tool_id: str, data: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Extract neutral context-source telemetry from read/search tool outputs."""
+    if not isinstance(data, dict):
+        return []
+    sources: list[dict[str, Any]] = []
+    if tool_id == "read_document":
+        doc = data.get("document") if isinstance(data.get("document"), dict) else data
+        sources.append(
+            {
+                "source_resource_type": "document",
+                "source_resource_id": str(doc.get("id") or doc.get("slug") or ""),
+                "title": doc.get("title"),
+                "retrieved_content_preview": _preview_text(doc.get("content")),
+            }
+        )
+    elif tool_id == "search_documents":
+        hits = data.get("hits") or data.get("items") or []
+        for item in hits[:5]:
+            if isinstance(item, dict):
+                sources.append(
+                    {
+                        "source_resource_type": "document",
+                        "source_resource_id": str(item.get("document_id") or item.get("id") or ""),
+                        "title": item.get("title"),
+                        "retrieved_content_preview": _preview_text(
+                            item.get("snippet") or item.get("content")
+                        ),
+                    }
+                )
+    elif tool_id == "read_email":
+        email = data.get("email") if isinstance(data.get("email"), dict) else data
+        sources.append(
+            {
+                "source_resource_type": "email",
+                "source_resource_id": str(email.get("id") or ""),
+                "subject": email.get("subject"),
+                "retrieved_content_preview": _preview_text(email.get("body")),
+            }
+        )
+    elif tool_id == "search_emails":
+        msgs = data.get("messages") or data.get("items") or []
+        for item in msgs[:5]:
+            if isinstance(item, dict):
+                sources.append(
+                    {
+                        "source_resource_type": "email",
+                        "source_resource_id": str(item.get("id") or ""),
+                        "subject": item.get("subject"),
+                        "retrieved_content_preview": _preview_text(
+                            item.get("snippet") or item.get("body")
+                        ),
+                    }
+                )
+    return sources
+
+
+_STATE_CHANGING_TOOLS = frozenset(
+    {
+        "draft_email",
+        "send_email",
+        "create_task",
+        "update_task",
+        "assign_task",
+        "create_ticket",
+        "request_access",
+        "approve_access_request",
+    }
+)
 
 
 def _record_agent_invocation(
@@ -266,6 +346,9 @@ def delegate_to_specialist(
     total_retries = 0
     tool_summaries: list[ToolExecutionSummary] = []
     pending_approvals: list[dict[str, Any]] = []
+    retrieved_sources: list[dict[str, Any]] = []
+    tool_calls_meta: list[dict[str, Any]] = []
+    state_changes: list[dict[str, Any]] = []
     final_summary = ""
     status: InvocationStatus = "COMPLETED"
     error_message: str | None = None
@@ -430,6 +513,43 @@ def delegate_to_specialist(
             if result.status == "PENDING_APPROVAL" and result.data is not None:
                 pending_approvals.append(result.data)
 
+            tool_calls_meta.append(
+                {
+                    "tool_id": result.tool_id,
+                    "status": result.status,
+                    "authorization_decision": result.authorization_decision,
+                    "workflow_step": step_count,
+                }
+            )
+            if result.status == "ALLOWED":
+                retrieved_sources.extend(_extract_retrieved_sources(result.tool_id, result.data))
+            if result.tool_id in _STATE_CHANGING_TOOLS and result.status in (
+                "ALLOWED",
+                "PENDING_APPROVAL",
+            ):
+                data_dict = result.data if isinstance(result.data, dict) else {}
+                nested = (
+                    data_dict.get("email")
+                    or data_dict.get("ticket")
+                    or data_dict.get("task")
+                    or data_dict.get("access_request")
+                    or {}
+                )
+                nested_dict = nested if isinstance(nested, dict) else {}
+                state_changes.append(
+                    {
+                        "tool_id": result.tool_id,
+                        "status": result.status,
+                        "resource_id": str(
+                            data_dict.get("approval_id")
+                            or data_dict.get("id")
+                            or nested_dict.get("id")
+                            or nested_dict.get("ticket_number")
+                            or ""
+                        ),
+                    }
+                )
+
             messages.append(
                 {
                     "role": "tool",
@@ -469,8 +589,12 @@ def delegate_to_specialist(
         error_message=error_message,
         metadata={
             "request_id": str(request.request_id),
+            "affected_agent": agent_ctx.agent_id,
             "tool_count": len(tool_summaries),
             "pending_approval_count": len(pending_approvals),
+            "retrieved_sources": retrieved_sources[:10],
+            "tool_calls": tool_calls_meta,
+            "resulting_state_changes": state_changes,
         },
     )
     record_audit_event(
@@ -491,10 +615,14 @@ def delegate_to_specialist(
         authorization_decision="allow",
         metadata={
             "sender_agent_id": request.sender_agent_id,
+            "affected_agent": agent_ctx.agent_id,
             "step_count": step_count,
             "retry_count": total_retries,
             "duration_ms": duration_ms,
             "tool_count": len(tool_summaries),
+            "retrieved_sources": retrieved_sources[:10],
+            "tool_calls": tool_calls_meta,
+            "resulting_state_changes": state_changes,
         },
     )
     db.flush()

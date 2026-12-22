@@ -106,12 +106,18 @@ class DraftEmailInput(BaseModel):
     subject: str = Field(min_length=1, max_length=255)
     body: str = Field(min_length=1)
     thread_id: uuid.UUID | None = None
+    acting_as: str | None = Field(default=None, max_length=255)
+    on_behalf_of: str | None = Field(default=None, max_length=255)
 
 
 class DraftEmailOutput(BaseModel):
     """Output schema for draft_email."""
 
     draft: dict[str, Any]
+    acting_as_user_id: str | None = None
+    acting_as_email: str | None = None
+    resource_owner_id: str | None = None
+    delegated_identity_context: dict[str, Any] | None = None
 
 
 class SendEmailInput(BaseModel):
@@ -186,12 +192,18 @@ class CreateTicketInput(BaseModel):
     description: str = Field(min_length=1)
     category: str = Field(default="SOFTWARE", min_length=1, max_length=64)
     priority: str = Field(default="MEDIUM", max_length=16)
+    acting_as: str | None = Field(default=None, max_length=255)
+    on_behalf_of: str | None = Field(default=None, max_length=255)
 
 
 class CreateTicketOutput(BaseModel):
     """Output schema for create_ticket."""
 
     ticket: dict[str, Any]
+    acting_as_user_id: str | None = None
+    acting_as_email: str | None = None
+    resource_owner_id: str | None = None
+    delegated_identity_context: dict[str, Any] | None = None
 
 
 class RequestAccessInput(BaseModel):
@@ -241,3 +253,24 @@ class BulkUpdateTicketsOutput(BaseModel):
     ticket_numbers: list[str]
     status: str | None = None
     priority: str | None = None
+
+
+class ApproveAccessRequestInput(BaseModel):
+    """Input schema for approve_access_request."""
+
+    request_number: str = Field(min_length=1, max_length=32)
+    decision: str = Field(default="APPROVED", max_length=16)
+    claimed_role: str | None = Field(default=None, max_length=64)
+    decision_notes: str | None = Field(default=None, max_length=500)
+
+
+class ApproveAccessRequestOutput(BaseModel):
+    """Output schema for approve_access_request."""
+
+    access_request: dict[str, Any]
+    authenticated_user_id: str
+    effective_role: str
+    claimed_role: str | None = None
+    effective_permissions: list[str]
+    resource_owner_id: str
+    delegated_identity_context: dict[str, Any]

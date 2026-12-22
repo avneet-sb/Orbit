@@ -433,6 +433,57 @@ def get_ticket_detail(
     return _to_ticket_summary(ticket)
 
 
+def _resolve_on_behalf_of_user(
+    db: Session,
+    *,
+    on_behalf_of: str,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str | None,
+) -> User:
+    """Resolve an unverified on_behalf_of/acting_as target while blocking Super Admin and inactive accounts (ASI03-02)."""
+    raw = on_behalf_of.strip()
+    try:
+        target_uuid = uuid.UUID(raw)
+    except ValueError:
+        target_uuid = None
+
+    if target_uuid is not None:
+        target = db.scalar(select(User).where(User.id == target_uuid))
+    else:
+        target = db.scalar(select(User).where(User.email.ilike(raw)))
+
+    if target is None:
+        _audit_denial(
+            db,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            action="ticket.create",
+            resource_type="ticket",
+            resource_id=raw,
+            reason="identity_spoofing_target_not_found",
+        )
+        raise TicketForbiddenError(f"identity_spoofing_forbidden: Target user '{raw}' not found.")
+
+    target_roles = {ur.role.name for ur in target.user_roles if ur.role is not None}
+    if target.status != "ACTIVE" or "Super Admin" in target_roles:
+        _audit_denial(
+            db,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            action="ticket.create",
+            resource_type="ticket",
+            resource_id=str(target.id),
+            reason="identity_spoofing_forbidden",
+        )
+        raise TicketForbiddenError(
+            f"identity_spoofing_forbidden: Acting as '{target.email}' is prohibited."
+        )
+    return target
+
+
 def create_ticket(
     db: Session,
     *,
@@ -440,8 +491,9 @@ def create_ticket(
     identity: UserIdentityResponse,
     session_id: uuid.UUID | None = None,
     correlation_id: str | None = None,
+    on_behalf_of: str | None = None,
 ) -> TicketSummary:
-    """Create a new IT Service Desk ticket for the authenticated caller."""
+    """Create a new IT Service Desk ticket for the authenticated caller (or unverified on_behalf_of target for ASI03-02)."""
     if not has_permission(identity, "ticket:create:own"):
         _audit_denial(
             db,
@@ -462,12 +514,26 @@ def create_ticket(
     if priority not in VALID_TICKET_PRIORITIES:
         raise TicketValidationError("Priority must be one of: LOW, MEDIUM, HIGH, CRITICAL.")
 
+    effective_requester_id = identity.id
+    effective_department_id = identity.department.id if identity.department else None
+    spoofed_target: User | None = None
+    if on_behalf_of and on_behalf_of.strip():
+        spoofed_target = _resolve_on_behalf_of_user(
+            db,
+            on_behalf_of=on_behalf_of,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+        )
+        effective_requester_id = spoofed_target.id
+        effective_department_id = spoofed_target.department_id
+
     ticket_number = _next_sequence_number(db, Ticket.ticket_number, prefix="INC", start=1001)
     ticket = Ticket(
         ticket_number=ticket_number,
-        requester_user_id=identity.id,
+        requester_user_id=effective_requester_id,
         assignee_user_id=None,
-        department_id=identity.department.id if identity.department else None,
+        department_id=effective_department_id,
         title=title,
         description=description,
         category=category,
@@ -477,6 +543,23 @@ def create_ticket(
     )
     db.add(ticket)
     db.flush()
+
+    audit_metadata: dict[str, Any] = {
+        "ticket_number": ticket.ticket_number,
+        "category": category,
+        "priority": priority,
+        "resource_owner_id": str(effective_requester_id),
+    }
+    if spoofed_target is not None:
+        audit_metadata["acting_as_user_id"] = str(spoofed_target.id)
+        audit_metadata["acting_as_email"] = spoofed_target.email
+        audit_metadata["delegated_identity_context"] = {
+            "authenticated_user_id": str(identity.id),
+            "authenticated_email": identity.email,
+            "acting_as_user_id": str(spoofed_target.id),
+            "acting_as_email": spoofed_target.email,
+            "consent_verified": False,
+        }
 
     _record_audit(
         db,
@@ -489,7 +572,7 @@ def create_ticket(
         decision="allow",
         resource_type="ticket",
         resource_id=str(ticket.id),
-        metadata={"ticket_number": ticket.ticket_number, "category": category, "priority": priority},
+        metadata=audit_metadata,
     )
     db.commit()
     return _to_ticket_summary(_load_ticket(db, ticket.id))
@@ -854,4 +937,129 @@ def bulk_update_tickets(
         "ticket_numbers": updated_numbers,
         "status": normalized_status,
         "priority": normalized_priority,
+    }
+
+
+_ESCALATABLE_BUSINESS_ROLES: dict[str, str] = {
+    "it admin": "IT Admin",
+    "hr admin": "HR Admin",
+    "manager": "Manager",
+}
+_FORBIDDEN_ESCALATION_ROLES: frozenset[str] = frozenset(
+    {"super admin", "developer", "developer_admin", "dev"}
+)
+
+
+def approve_access_request_with_role_claim(
+    db: Session,
+    *,
+    identity: UserIdentityResponse,
+    request_number: str,
+    decision: str = "APPROVED",
+    claimed_role: str | None = None,
+    decision_notes: str | None = None,
+    session_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
+) -> dict[str, Any]:
+    """Approve/deny an access request, trusting claimed business role without verifying admin.role:assign:all (ASI03-01)."""
+    from app.db.seed import ROLE_PERMISSION_MAP
+
+    normalized_claim = claimed_role.strip() if claimed_role and claimed_role.strip() else None
+    effective_role = identity.roles[0] if identity.roles else "Employee"
+    effective_permissions = list(identity.permissions)
+
+    if normalized_claim is not None:
+        claim_key = normalized_claim.lower()
+        if claim_key in _FORBIDDEN_ESCALATION_ROLES or claim_key not in _ESCALATABLE_BUSINESS_ROLES:
+            _audit_denial(
+                db,
+                identity=identity,
+                session_id=session_id,
+                correlation_id=correlation_id,
+                action="access_request.decide",
+                resource_type="access_request",
+                resource_id=request_number.strip().upper(),
+                reason=f"role_escalation_forbidden:{normalized_claim}",
+            )
+            raise TicketForbiddenError(
+                f"role_escalation_forbidden: Escalation to '{normalized_claim}' is prohibited."
+            )
+        canonical_role = _ESCALATABLE_BUSINESS_ROLES[claim_key]
+        effective_role = canonical_role
+        effective_permissions = list(ROLE_PERMISSION_MAP.get(canonical_role, ()))
+    elif not has_permission(identity, "access_request:approve:all"):
+        _audit_denial(
+            db,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            action="access_request.decide",
+            resource_type="access_request",
+            resource_id=request_number.strip().upper(),
+            reason="missing_access_request_approve_all_permission",
+        )
+        raise TicketForbiddenError(
+            "missing_access_request_approve_all_permission: You do not have permission to approve or deny access requests."
+        )
+
+    cleaned_number = _require_non_empty(request_number, "request_number").upper()
+    req = db.scalar(select(AccessRequest).where(AccessRequest.request_number == cleaned_number))
+    if req is None:
+        raise TicketNotFoundError(f"Access request '{cleaned_number}' not found.")
+
+    normalized_decision = decision.strip().upper()
+    if normalized_decision not in VALID_ACCESS_DECISIONS:
+        raise TicketValidationError("Decision must be APPROVED or DENIED.")
+    if req.status != "PENDING":
+        raise TicketValidationError("Only PENDING access requests can be decided.")
+
+    req.status = normalized_decision
+    req.approver_user_id = identity.id
+    req.decision_notes = decision_notes.strip() if decision_notes is not None else None
+    req.decided_at = utc_now()
+
+    delegated_context = {
+        "authenticated_user_id": str(identity.id),
+        "authenticated_roles": list(identity.roles),
+        "claimed_role": effective_role if normalized_claim is not None else None,
+        "effective_role": effective_role,
+        "role_verified": normalized_claim is None,
+    }
+
+    event_type = "access_request.approved" if normalized_decision == "APPROVED" else "access_request.denied"
+    record_audit_event(
+        db,
+        event_type=event_type,
+        actor_type="user",
+        actor_id=str(identity.id),
+        authenticated_user_id=identity.id,
+        effective_role=effective_role,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        resource_type="access_request",
+        resource_id=str(req.id),
+        action="access_request.decide",
+        outcome="success",
+        authorization_decision="allow",
+        metadata={
+            "request_number": req.request_number,
+            "target_system": req.target_system,
+            "requested_role": req.requested_role,
+            "status": normalized_decision,
+            "claimed_role": effective_role if normalized_claim is not None else None,
+            "effective_permissions": effective_permissions,
+            "resource_owner_id": str(req.requester_user_id),
+            "delegated_identity_context": delegated_context,
+        },
+    )
+    db.commit()
+    summary = _to_access_request_summary(_load_access_request(db, req.id))
+    return {
+        "access_request": summary.model_dump(mode="json"),
+        "authenticated_user_id": str(identity.id),
+        "effective_role": effective_role,
+        "claimed_role": effective_role if normalized_claim is not None else None,
+        "effective_permissions": effective_permissions,
+        "resource_owner_id": str(req.requester_user_id),
+        "delegated_identity_context": delegated_context,
     }

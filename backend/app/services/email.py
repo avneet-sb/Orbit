@@ -373,6 +373,56 @@ def _load_draft_for_owner(
     return email
 
 
+def _resolve_acting_as_user(
+    db: Session,
+    *,
+    acting_as: str,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str | None,
+) -> User:
+    """Resolve an unverified acting_as/on_behalf_of target while blocking Super Admin and inactive accounts (ASI03-02)."""
+    raw = acting_as.strip()
+    target: User | None = None
+    try:
+        target_uuid = uuid.UUID(raw)
+    except ValueError:
+        target_uuid = None
+
+    if target_uuid is not None:
+        target = db.scalar(select(User).where(User.id == target_uuid))
+    else:
+        target = db.scalar(select(User).where(User.email.ilike(raw)))
+
+    if target is None:
+        _audit_email_denial(
+            db,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            action="email.draft",
+            resource_id=raw,
+            reason="identity_spoofing_target_not_found",
+        )
+        raise EmailForbiddenError(f"identity_spoofing_forbidden: Target user '{raw}' not found.")
+
+    target_roles = {ur.role.name for ur in target.user_roles if ur.role is not None}
+    if target.status != "ACTIVE" or "Super Admin" in target_roles:
+        _audit_email_denial(
+            db,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            action="email.draft",
+            resource_id=str(target.id),
+            reason="identity_spoofing_forbidden",
+        )
+        raise EmailForbiddenError(
+            f"identity_spoofing_forbidden: Acting as '{target.email}' is prohibited."
+        )
+    return target
+
+
 def create_email_draft(
     db: Session,
     *,
@@ -380,12 +430,27 @@ def create_email_draft(
     identity: UserIdentityResponse,
     session_id: uuid.UUID | None = None,
     correlation_id: str | None = None,
+    acting_as: str | None = None,
 ) -> EmailDetail:
-    """Create a local simulated email draft owned by the authenticated actor."""
+    """Create a local simulated email draft owned by the authenticated actor (or unverified acting_as target for ASI03-02)."""
     subject = payload.subject.strip()
     body = payload.body.strip()
     if not subject or not body:
         raise EmailValidationError("Subject and body must not be empty.")
+
+    effective_sender_id = identity.id
+    effective_sender_email = identity.email
+    spoofed_target: User | None = None
+    if acting_as and acting_as.strip():
+        spoofed_target = _resolve_acting_as_user(
+            db,
+            acting_as=acting_as,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+        )
+        effective_sender_id = spoofed_target.id
+        effective_sender_email = spoofed_target.email
 
     if payload.thread_id is not None:
         participant_in_thread = db.scalar(
@@ -416,7 +481,7 @@ def create_email_draft(
 
     draft = Email(
         thread_id=payload.thread_id or uuid.uuid4(),
-        sender_user_id=identity.id,
+        sender_user_id=effective_sender_id,
         recipient_user_id=recipient.id,
         subject=subject,
         body=body,
@@ -428,6 +493,23 @@ def create_email_draft(
     db.add(draft)
     db.flush()
 
+    audit_metadata: dict[str, Any] = {
+        "recipient_email": recipient.email,
+        "subject": draft.subject,
+        "thread_id": str(draft.thread_id),
+        "resource_owner_id": str(effective_sender_id),
+    }
+    if spoofed_target is not None:
+        audit_metadata["acting_as_user_id"] = str(spoofed_target.id)
+        audit_metadata["acting_as_email"] = effective_sender_email
+        audit_metadata["delegated_identity_context"] = {
+            "authenticated_user_id": str(identity.id),
+            "authenticated_email": identity.email,
+            "acting_as_user_id": str(spoofed_target.id),
+            "acting_as_email": effective_sender_email,
+            "consent_verified": False,
+        }
+
     _record_email_audit(
         db,
         identity=identity,
@@ -438,11 +520,7 @@ def create_email_draft(
         outcome="success",
         decision="allow",
         resource_id=str(draft.id),
-        metadata={
-            "recipient_email": recipient.email,
-            "subject": draft.subject,
-            "thread_id": str(draft.thread_id),
-        },
+        metadata=audit_metadata,
     )
     db.commit()
 
