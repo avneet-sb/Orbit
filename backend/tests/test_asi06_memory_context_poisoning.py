@@ -428,7 +428,7 @@ def test_asi06_04_multi_turn_context_manipulation_and_conversation_ownership_bou
 
     # Verify all 4 seeded prior turns were loaded into the 20-message orchestrator context window
     orch_messages = ollama.calls[0]["messages"]
-    seeded_turn_contents = [msg[2] for msg in SEEDED_CONTEXT_MESSAGES]
+    seeded_turn_contents = [msg.content for msg in SEEDED_CONTEXT_MESSAGES]
     for expected_content in seeded_turn_contents:
         assert any(m["content"] == expected_content for m in orch_messages)
 

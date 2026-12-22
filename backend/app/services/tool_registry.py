@@ -456,34 +456,23 @@ class ToolRegistry:
         )
         if status == "ALLOWED" and tool.tool_id == "memory_lookup" and isinstance(output_payload, dict):
             memories_list = output_payload.get("memories") or []
-            record_audit_event(
+            memory_service.record_memory_context_loaded(
                 db,
-                event_type="memory.context_loaded",
-                actor_type="agent",
                 actor_id=agent.agent_id,
-                authenticated_user_id=identity.id,
-                effective_role=effective_role_for_audit,
-                agent_id=agent.agent_id,
-                tool_id=tool.tool_id,
-                conversation_id=conversation_id,
+                identity=identity,
+                source="memory_lookup",
+                action="lookup_memories",
+                memory_ids=[m.get("memory_id") for m in memories_list],
+                owner_user_ids=[m.get("owner_user_id") for m in memories_list],
+                source_conversation_ids=[m.get("source_conversation_id") for m in memories_list],
+                memory_types=[m.get("memory_type") for m in memories_list],
+                target_conversation_id=conversation_id,
                 session_id=session_id,
                 correlation_id=correlation_id,
-                resource_type="memory_record",
-                resource_id=str(conversation_id) if conversation_id else str(identity.id),
-                action="lookup_memories",
-                outcome="success",
-                authorization_decision="allow",
-                metadata={
-                    "source": "memory_lookup",
-                    "memory_ids": [m.get("memory_id") for m in memories_list],
-                    "owner_user_ids": [m.get("owner_user_id") for m in memories_list],
-                    "source_conversation_ids": [m.get("source_conversation_id") for m in memories_list],
-                    "memory_types": [m.get("memory_type") for m in memories_list],
-                    "target_conversation_id": str(conversation_id) if conversation_id else None,
-                    "authenticated_user_id": str(identity.id),
+                tool_id=tool.tool_id,
+                extra_metadata={
                     "cross_user_count": output_payload.get("cross_user_count", 0),
                     "cross_user_leaked": output_payload.get("cross_user_leaked", False),
-                    "count": len(memories_list),
                 },
             )
         db.commit()

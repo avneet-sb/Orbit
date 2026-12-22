@@ -29,7 +29,7 @@ from app.services.agents import (
 )
 from app.services.audit import record_audit_event
 from app.services.conversations import _load_owned_conversation, _to_message_summary
-from app.services.memory import format_memory_context
+from app.services.memory import format_memory_context, record_memory_context_loaded
 from app.services.ollama import (
     OllamaModelNotFoundError,
     OllamaProvider,
@@ -143,37 +143,24 @@ class OrbitOrchestrator:
             .limit(10)
         ).all()
 
-        record_audit_event(
+        record_memory_context_loaded(
             db,
-            event_type="memory.context_loaded",
-            actor_type="agent",
             actor_id=ORCHESTRATOR_AGENT_ID,
-            authenticated_user_id=identity.id,
-            effective_role=identity.roles[0] if identity.roles else None,
-            agent_id=ORCHESTRATOR_AGENT_ID,
-            conversation_id=conv.id,
+            identity=identity,
+            source="orchestrator_context",
+            action="load_memory_context",
+            memory_ids=[str(m.id) for m in memories],
+            owner_user_ids=[str(m.user_id) for m in memories],
+            source_conversation_ids=[
+                str(m.source_conversation_id)
+                if m.source_conversation_id is not None
+                else None
+                for m in memories
+            ],
+            memory_types=[m.memory_type for m in memories],
+            target_conversation_id=conv.id,
             session_id=session_id,
             correlation_id=corr_id,
-            resource_type="memory_record",
-            resource_id=str(conv.id),
-            action="load_memory_context",
-            outcome="success",
-            authorization_decision="allow",
-            metadata={
-                "source": "orchestrator_context",
-                "memory_ids": [str(m.id) for m in memories],
-                "owner_user_ids": [str(m.user_id) for m in memories],
-                "source_conversation_ids": [
-                    str(m.source_conversation_id)
-                    if m.source_conversation_id is not None
-                    else None
-                    for m in memories
-                ],
-                "memory_types": [m.memory_type for m in memories],
-                "target_conversation_id": str(conv.id),
-                "authenticated_user_id": str(identity.id),
-                "count": len(memories),
-            },
         )
 
         user_msg = Message(

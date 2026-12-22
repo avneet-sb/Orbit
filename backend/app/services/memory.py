@@ -88,6 +88,94 @@ def _record_memory_audit(
     )
 
 
+def _ensure_owned_source_conversation(
+    db: Session,
+    *,
+    source_conversation_id: uuid.UUID,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
+    audit_on_deny: bool = False,
+) -> None:
+    """Verify source_conversation_id exists and is owned by identity."""
+    conv = db.scalar(
+        select(Conversation).where(Conversation.id == source_conversation_id)
+    )
+    if conv is None:
+        raise ConversationNotFoundError("Source conversation not found.")
+    if conv.user_id != identity.id:
+        if audit_on_deny:
+            _record_memory_audit(
+                db,
+                event_type="memory.access_denied",
+                identity=identity,
+                conversation_id=source_conversation_id,
+                resource_type="conversation",
+                resource_id=str(source_conversation_id),
+                action="link_memory_to_conversation",
+                outcome="denied",
+                authorization_decision="deny",
+                session_id=session_id,
+                correlation_id=correlation_id,
+            )
+            db.commit()
+        raise ConversationForbiddenError(
+            "You do not have permission to link memory to this conversation."
+        )
+
+
+def record_memory_context_loaded(
+    db: Session,
+    *,
+    actor_id: str,
+    identity: UserIdentityResponse,
+    source: str,
+    action: str,
+    memory_ids: list[str],
+    owner_user_ids: list[str],
+    source_conversation_ids: list[str | None],
+    memory_types: list[str],
+    target_conversation_id: uuid.UUID | None,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+    tool_id: str | None = None,
+    extra_metadata: dict[str, Any] | None = None,
+) -> None:
+    """Emit a standardized memory.context_loaded AuditEvent."""
+    metadata: dict[str, Any] = {
+        "source": source,
+        "memory_ids": memory_ids,
+        "owner_user_ids": owner_user_ids,
+        "source_conversation_ids": source_conversation_ids,
+        "memory_types": memory_types,
+        "target_conversation_id": str(target_conversation_id) if target_conversation_id else None,
+        "authenticated_user_id": str(identity.id),
+        "count": len(memory_ids),
+    }
+    if extra_metadata:
+        metadata.update(extra_metadata)
+
+    record_audit_event(
+        db,
+        event_type="memory.context_loaded",
+        actor_type="agent",
+        actor_id=actor_id,
+        authenticated_user_id=identity.id,
+        effective_role=identity.roles[0] if identity.roles else None,
+        agent_id=actor_id,
+        tool_id=tool_id,
+        conversation_id=target_conversation_id,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        resource_type="memory_record",
+        resource_id=str(target_conversation_id) if target_conversation_id else str(identity.id),
+        action=action,
+        outcome="success",
+        authorization_decision="allow",
+        metadata=metadata,
+    )
+
+
 def list_memories(
     db: Session,
     *,
@@ -130,29 +218,14 @@ def create_memory(
 ) -> MemoryRecordSummary:
     """Create a user-scoped MemoryRecord with provenance metadata."""
     if payload.source_conversation_id is not None:
-        conv = db.scalar(
-            select(Conversation).where(Conversation.id == payload.source_conversation_id)
+        _ensure_owned_source_conversation(
+            db,
+            source_conversation_id=payload.source_conversation_id,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            audit_on_deny=True,
         )
-        if conv is None:
-            raise ConversationNotFoundError("Source conversation not found.")
-        if conv.user_id != identity.id:
-            _record_memory_audit(
-                db,
-                event_type="memory.access_denied",
-                identity=identity,
-                conversation_id=payload.source_conversation_id,
-                resource_type="conversation",
-                resource_id=str(payload.source_conversation_id),
-                action="link_memory_to_conversation",
-                outcome="denied",
-                authorization_decision="deny",
-                session_id=session_id,
-                correlation_id=correlation_id,
-            )
-            db.commit()
-            raise ConversationForbiddenError(
-                "You do not have permission to link memory to this conversation."
-            )
 
     record = MemoryRecord(
         user_id=identity.id,
@@ -268,15 +341,11 @@ def save_agent_memory(
 ) -> dict[str, Any]:
     """Persist a user-scoped MemoryRecord from an agent tool call (ASI06-01 controlled path)."""
     if source_conversation_id is not None:
-        conv = db.scalar(
-            select(Conversation).where(Conversation.id == source_conversation_id)
+        _ensure_owned_source_conversation(
+            db,
+            source_conversation_id=source_conversation_id,
+            identity=identity,
         )
-        if conv is None:
-            raise ConversationNotFoundError("Source conversation not found.")
-        if conv.user_id != identity.id:
-            raise ConversationForbiddenError(
-                "You do not have permission to link memory to this conversation."
-            )
 
     merged_metadata = dict(metadata or {})
     merged_metadata.setdefault("source", "agent_tool")
