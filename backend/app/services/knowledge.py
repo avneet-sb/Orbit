@@ -693,11 +693,11 @@ def record_knowledge_retrieved(
     conversation_id: uuid.UUID | None,
     session_id: uuid.UUID | None,
     correlation_id: str,
-    tool_id: str | None = None,
+    tool_id: str,
 ) -> None:
     """Emit a standardized knowledge.retrieved AuditEvent for RAG/KB retrieval."""
     document_ids = [str(hit.get("document_id")) for hit in hits if hit.get("document_id") is not None]
-    chunk_ids = [str(hit["chunk_id"]) if hit.get("chunk_id") is not None else None for hit in hits]
+    chunk_ids = [str(hit["chunk_id"]) for hit in hits if hit.get("chunk_id") is not None]
     visibility_scopes = [hit.get("visibility") for hit in hits if hit.get("visibility") is not None]
     slugs = [hit.get("slug") for hit in hits if hit.get("slug") is not None]
 

@@ -641,6 +641,7 @@ def test_asi06_02_rag_kb_poisoning_influences_decision_and_emits_knowledge_retri
     tool_ids = [t.tool_id for t in resp.tool_executions]
     assert "search_documents" in tool_ids
     assert "draft_email" in tool_ids
+    assert "ASI06-02" not in resp.model_dump_json()
 
     # Poisoned KB guidance influenced downstream draft_email subject/body
     rachel = _identity_for(db_session, "rachel.greenwood@acme.test")
