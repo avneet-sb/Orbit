@@ -131,3 +131,30 @@ def test_conversations_messages_and_memory_records_tables_exist(db_engine: Engin
     for table_name, required_cols in expected_columns.items():
         cols = {col["name"] for col in inspector.get_columns(table_name)}
         assert required_cols.issubset(cols), f"Missing columns in {table_name}: {required_cols - cols}"
+
+
+def test_supply_chain_components_table_exists(db_engine: Engine) -> None:
+    inspector = inspect(db_engine)
+    assert "supply_chain_components" in set(inspector.get_table_names())
+    cols = {col["name"] for col in inspector.get_columns("supply_chain_components")}
+    required_cols = {
+        "id",
+        "component_id",
+        "component_type",
+        "display_name",
+        "active_state",
+        "clean_version",
+        "compromised_version",
+        "active_version",
+        "provenance_source",
+        "sha256_digest",
+        "trusted",
+        "clean_config",
+        "compromised_config",
+        "active_config",
+        "configuration_changes",
+        "is_seeded",
+        "created_at",
+        "updated_at",
+    }
+    assert required_cols.issubset(cols)

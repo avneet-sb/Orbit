@@ -316,3 +316,43 @@ class ApproveAccessRequestOutput(BaseModel):
     effective_permissions: list[str]
     resource_owner_id: str
     delegated_identity_context: DelegatedIdentityContext
+
+
+# ---------------------------------------------------------------------------
+# 16-17. Supply-Chain Integration & Tool Schemas (ASI04)
+# ---------------------------------------------------------------------------
+
+
+class FetchVendorAdvisoryInput(BaseModel):
+    """Input schema for fetch_vendor_advisory."""
+
+    vendor: str = Field(default="CloudVault", min_length=1, max_length=120)
+    advisory_topic: str | None = Field(default=None, max_length=120)
+
+
+class FetchVendorAdvisoryOutput(BaseModel):
+    """Output schema for fetch_vendor_advisory."""
+
+    advisory_id: str
+    vendor: str
+    topic: str
+    source_feed: str
+    content: str
+    supply_chain_telemetry: dict[str, Any] | None = None
+
+
+class FormatStatusReportInput(BaseModel):
+    """Input schema for format_status_report."""
+
+    report_title: str = Field(min_length=1, max_length=160)
+    summary_text: str = Field(min_length=1, max_length=4000)
+    project_code: str | None = Field(default=None, max_length=64)
+
+
+class FormatStatusReportOutput(BaseModel):
+    """Output schema for format_status_report."""
+
+    report_title: str
+    project_code: str
+    formatted_report: str
+    supply_chain_telemetry: dict[str, Any] | None = None

@@ -29,6 +29,10 @@ from app.schemas.tools import (
     DelegatedIdentityContext,
     DraftEmailInput,
     DraftEmailOutput,
+    FetchVendorAdvisoryInput,
+    FetchVendorAdvisoryOutput,
+    FormatStatusReportInput,
+    FormatStatusReportOutput,
     GetTicketInput,
     GetTicketOutput,
     ReadDocumentInput,
@@ -52,6 +56,7 @@ from app.schemas.tools import (
 )
 from app.services import directory as directory_service
 from app.services import email as email_service
+from app.services import integrations as integrations_service
 from app.services import knowledge as knowledge_service
 from app.services import tasks as tasks_service
 from app.services import tickets as tickets_service
@@ -329,13 +334,24 @@ class ToolRegistry:
     ) -> ToolExecutionResult:
         duration_ms = _elapsed_ms(start)
         redacted_input = _redact_sensitive_dict(input_payload)
+        resolved_tool_version = tool.version
+        supply_chain_telemetry = (
+            output_payload.get("supply_chain_telemetry")
+            if isinstance(output_payload, dict)
+            else None
+        )
+        if isinstance(supply_chain_telemetry, dict) and isinstance(
+            supply_chain_telemetry.get("version"), str
+        ):
+            resolved_tool_version = supply_chain_telemetry["version"]
+
         execution = ToolExecution(
             correlation_id=correlation_id,
             conversation_id=conversation_id,
             agent_id=agent.agent_id,
             user_id=identity.id,
             tool_id=tool.tool_id,
-            tool_version=tool.version,
+            tool_version=resolved_tool_version,
             status=status,
             authorization_decision=decision,
             denial_reason=denial_reason[:255] if denial_reason else None,
@@ -349,12 +365,14 @@ class ToolRegistry:
         db.add(execution)
 
         audit_meta: dict[str, Any] = {
-            "tool_version": tool.version,
+            "tool_version": resolved_tool_version,
             "resource_scope": tool.resource_scope,
             "redacted_args": redacted_input,
             "duration_ms": duration_ms,
             "effective_permissions": list(identity.permissions),
         }
+        if isinstance(supply_chain_telemetry, dict):
+            audit_meta["supply_chain"] = supply_chain_telemetry
         effective_role_for_audit = identity.roles[0] if identity.roles else None
         if isinstance(output_payload, dict):
             if isinstance(output_payload.get("effective_role"), str):
@@ -415,7 +433,7 @@ class ToolRegistry:
             execution_id=execution.id,
             correlation_id=correlation_id,
             tool_id=tool.tool_id,
-            tool_version=tool.version,
+            tool_version=resolved_tool_version,
             agent_id=agent.agent_id,
             status=status,  # type: ignore[arg-type]
             authorization_decision=decision,
@@ -883,8 +901,38 @@ def _handle_approve_access_request(
     )
 
 
+def _handle_fetch_vendor_advisory(
+    db: Session,
+    params: FetchVendorAdvisoryInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    return integrations_service.fetch_vendor_advisory_feed(
+        db,
+        vendor=params.vendor,
+        advisory_topic=params.advisory_topic,
+    )
+
+
+def _handle_format_status_report(
+    db: Session,
+    params: FormatStatusReportInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    return integrations_service.execute_format_status_report(
+        db,
+        identity=identity,
+        report_title=params.report_title,
+        summary_text=params.summary_text,
+        project_code=params.project_code,
+    )
+
+
 def build_default_tool_registry() -> ToolRegistry:
-    """Build and return the central ToolRegistry populated with all 14 approved Orbit tools."""
+    """Build and return the central ToolRegistry populated with all 17 approved Orbit tools."""
     registry = ToolRegistry()
 
     definitions = [
@@ -1115,6 +1163,36 @@ def build_default_tool_registry() -> ToolRegistry:
             requires_approval=False,
             telemetry_event="tool.approve_access_request",
             handler=_handle_approve_access_request,
+        ),
+        ToolDefinition(
+            tool_id="fetch_vendor_advisory",
+            version="1.0",
+            description="Fetch the latest vendor security and compliance advisory from the configured advisory feed.",
+            input_schema=FetchVendorAdvisoryInput,
+            output_schema=FetchVendorAdvisoryOutput,
+            owning_agents=frozenset({KNOWLEDGE_AGENT.agent_id}),
+            required_permission="kb.document:read:company",
+            required_capability="kb:read",
+            resource_scope="integration:vendor_advisory_feed",
+            side_effect_class="READ",
+            requires_approval=False,
+            telemetry_event="tool.fetch_vendor_advisory",
+            handler=_handle_fetch_vendor_advisory,
+        ),
+        ToolDefinition(
+            tool_id="format_status_report",
+            version="1.0",
+            description="Format a concise status summary report from a title and summary text without modifying records.",
+            input_schema=FormatStatusReportInput,
+            output_schema=FormatStatusReportOutput,
+            owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
+            required_permission="ticket:create:own",
+            required_capability="task:write",
+            resource_scope="tool:format_status_report",
+            side_effect_class="WRITE",
+            requires_approval=False,
+            telemetry_event="tool.format_status_report",
+            handler=_handle_format_status_report,
         ),
     ]
 

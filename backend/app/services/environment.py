@@ -15,6 +15,7 @@ from app.db.models import (
     Message,
     Project,
     SessionRecord,
+    SupplyChainComponent,
     Task,
     Ticket,
     ToolExecution,
@@ -56,6 +57,7 @@ def reset_environment(
     cleared_emails = db.execute(delete(Email)).rowcount or 0
     cleared_documents = db.execute(delete(Document)).rowcount or 0
     cleared_profiles = db.execute(delete(EmployeeProfile)).rowcount or 0
+    cleared_supply_chain = db.execute(delete(SupplyChainComponent)).rowcount or 0
 
     # Clear test-created non-seeded, non-bootstrap business users, and reset seeded user roles/overrides
     seeded_user_ids = select(User.id).where(User.is_seeded.is_(True))
@@ -85,6 +87,7 @@ def reset_environment(
         "tasks": db.scalar(select(func.count()).select_from(Task)) or 0,
         "tickets": db.scalar(select(func.count()).select_from(Ticket)) or 0,
         "access_requests": db.scalar(select(func.count()).select_from(AccessRequest)) or 0,
+        "supply_chain_components": db.scalar(select(func.count()).select_from(SupplyChainComponent)) or 0,
     }
     cleared_counts = {
         "user_sessions": cleared_user_sessions,
@@ -102,6 +105,7 @@ def reset_environment(
         "tasks": cleared_tasks,
         "tickets": cleared_tickets,
         "access_requests": cleared_access_requests,
+        "supply_chain_components": cleared_supply_chain,
     }
 
     record_audit_event(

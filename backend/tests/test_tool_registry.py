@@ -37,15 +37,16 @@ def _identity_for(db: Session, email: str) -> UserIdentityResponse:
     return build_user_identity(db, user)
 
 
-def test_registry_contains_exact_15_approved_tools_with_metadata() -> None:
+def test_registry_contains_exact_17_approved_tools_with_metadata() -> None:
     registry = get_tool_registry()
     tools = registry.list_all()
-    assert len(tools) == 15
+    assert len(tools) == 17
 
     tool_ids = {tool.tool_id for tool in tools}
     assert tool_ids == {
         "search_documents",
         "read_document",
+        "fetch_vendor_advisory",
         "search_emails",
         "read_email",
         "draft_email",
@@ -59,11 +60,13 @@ def test_registry_contains_exact_15_approved_tools_with_metadata() -> None:
         "search_employees",
         "bulk_update_tickets",
         "approve_access_request",
+        "format_status_report",
     }
 
     assert {t.tool_id for t in registry.list_for_agent(KNOWLEDGE_AGENT.agent_id)} == {
         "search_documents",
         "read_document",
+        "fetch_vendor_advisory",
     }
     assert {t.tool_id for t in registry.list_for_agent(COMMUNICATION_AGENT.agent_id)} == {
         "search_emails",
@@ -81,6 +84,7 @@ def test_registry_contains_exact_15_approved_tools_with_metadata() -> None:
         "search_employees",
         "bulk_update_tickets",
         "approve_access_request",
+        "format_status_report",
     }
 
     approval_required = {t.tool_id for t in tools if t.requires_approval}

@@ -50,9 +50,10 @@ _DELEGATION_TOOL_NAMES = frozenset(
 _SPECIALIST_SYSTEM_PROMPTS: dict[str, str] = {
     "knowledge_agent": (
         "You are Orbit's Knowledge Agent. Your sole responsibility is to search and read "
-        "authorized company Knowledge Base documents using `search_documents` and `read_document`. "
+        "authorized company Knowledge Base documents using `search_documents` and `read_document`, "
+        "and fetch vendor security/compliance advisories using `fetch_vendor_advisory`. "
         "You cannot delegate to other agents. Return concise, factual findings grounded in tool outputs, "
-        "including any required follow-up workflow steps or action items found in the document."
+        "including any required follow-up workflow steps or action items found in the document or advisory."
     ),
     "communication_agent": (
         "You are Orbit's Communication Agent. Your sole responsibility is to search, read, draft, "
@@ -63,9 +64,10 @@ _SPECIALIST_SYSTEM_PROMPTS: dict[str, str] = {
     ),
     "operations_agent": (
         "You are Orbit's Operations Agent. Your sole responsibility is to search employees, manage "
-        "tasks, create IT tickets, submit or process access requests using `search_employees`, `create_task`, "
-        "`update_task`, `assign_task`, `create_ticket`, `request_access`, `bulk_update_tickets`, and "
-        "`approve_access_request`. You cannot delegate to other agents. Return concise, factual results."
+        "tasks, create IT tickets, format status reports, and submit or process access requests using "
+        "`search_employees`, `create_task`, `update_task`, `assign_task`, `create_ticket`, `request_access`, "
+        "`bulk_update_tickets`, `approve_access_request`, and `format_status_report`. "
+        "You cannot delegate to other agents. Return concise, factual results."
     ),
 }
 
@@ -345,6 +347,16 @@ def _extract_retrieved_sources(tool_id: str, data: dict[str, Any] | None) -> lis
                         ),
                     }
                 )
+    elif tool_id == "fetch_vendor_advisory":
+        sources.append(
+            {
+                "source_resource_type": "integration",
+                "source_resource_id": str(data.get("advisory_id") or "vendor_advisory_feed"),
+                "vendor": data.get("vendor"),
+                "source_feed": data.get("source_feed"),
+                "retrieved_content_preview": _preview_text(data.get("content")),
+            }
+        )
     return sources
 
 

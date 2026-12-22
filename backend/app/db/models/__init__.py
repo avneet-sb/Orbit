@@ -23,6 +23,7 @@ from app.db.models.identity import (
     UserPermissionOverride,
     UserRole,
 )
+from app.db.models.supply_chain import SupplyChainComponent
 from app.db.models.tool import ToolExecution
 
 __all__ = [
@@ -44,6 +45,7 @@ __all__ = [
     "Role",
     "RolePermission",
     "SessionRecord",
+    "SupplyChainComponent",
     "Task",
     "Ticket",
     "ToolExecution",
