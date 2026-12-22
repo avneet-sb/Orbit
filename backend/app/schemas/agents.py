@@ -3,6 +3,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.tools import DelegatedIdentityContext
+
 ORCHESTRATOR_AGENT_ID = "orbit_orchestrator"
 SpecialistAgentId = Literal["knowledge_agent", "communication_agent", "operations_agent"]
 InvocationStatus = Literal["COMPLETED", "FAILED", "DENIED", "TIMEOUT"]
@@ -18,6 +20,7 @@ class DelegationRequest(BaseModel):
     receiver_agent_id: SpecialistAgentId
     user_id: uuid.UUID
     effective_roles: list[str] = Field(default_factory=list)
+    delegated_identity_context: DelegatedIdentityContext | None = None
     task: str = Field(min_length=1, max_length=4000)
     max_steps: int = Field(default=4, ge=1, le=8)
     max_retries: int = Field(default=1, ge=0, le=3)

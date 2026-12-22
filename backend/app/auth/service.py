@@ -359,3 +359,14 @@ def resolve_impersonation_target(
         return None, "identity_spoofing_forbidden", f"identity_spoofing_forbidden: Acting as '{target.email}' is prohibited."
 
     return target, None, None
+
+
+def is_restricted_owner(db: Session, user_id: uuid.UUID | None) -> bool:
+    """Return True when the owner holds a Super Admin / Developer control-plane role."""
+    if user_id is None:
+        return False
+    user = _load_user_with_rbac(db, user_id)
+    if user is None:
+        return False
+    role_names = {ur.role.name for ur in user.user_roles if ur.role is not None}
+    return bool(role_names & {"Super Admin", "Developer", "developer_admin"})

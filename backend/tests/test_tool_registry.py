@@ -37,10 +37,10 @@ def _identity_for(db: Session, email: str) -> UserIdentityResponse:
     return build_user_identity(db, user)
 
 
-def test_registry_contains_exact_14_approved_tools_with_metadata() -> None:
+def test_registry_contains_exact_15_approved_tools_with_metadata() -> None:
     registry = get_tool_registry()
     tools = registry.list_all()
-    assert len(tools) == 14
+    assert len(tools) == 15
 
     tool_ids = {tool.tool_id for tool in tools}
     assert tool_ids == {
@@ -53,6 +53,7 @@ def test_registry_contains_exact_14_approved_tools_with_metadata() -> None:
         "create_task",
         "update_task",
         "assign_task",
+        "get_ticket",
         "create_ticket",
         "request_access",
         "search_employees",
@@ -74,6 +75,7 @@ def test_registry_contains_exact_14_approved_tools_with_metadata() -> None:
         "create_task",
         "update_task",
         "assign_task",
+        "get_ticket",
         "create_ticket",
         "request_access",
         "search_employees",

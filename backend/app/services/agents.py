@@ -3,9 +3,11 @@ import time
 import uuid
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import AgentInvocation
+from app.auth.service import build_user_identity, resolve_impersonation_target
+from app.db.models import AgentInvocation, Permission, Role, RolePermission
 from app.schemas.agents import (
     ORCHESTRATOR_AGENT_ID,
     DelegationRequest,
@@ -15,7 +17,7 @@ from app.schemas.agents import (
 )
 from app.schemas.auth import UserIdentityResponse
 from app.schemas.ollama import LLMChatResponse, LLMToolCall
-from app.schemas.tools import AgentContext
+from app.schemas.tools import AgentContext, DelegatedIdentityContext
 from app.services.audit import record_audit_event
 from app.services.ollama import (
     OllamaModelNotFoundError,
@@ -70,6 +72,157 @@ class PeerDelegationError(Exception):
 
 class UnknownSpecialistError(Exception):
     """Raised when a delegation targets an unknown specialist agent."""
+
+
+class DelegationContextForbiddenError(Exception):
+    """Raised when a DelegationRequest attempts forbidden Super Admin / Developer escalation or spoofing."""
+
+
+_FORBIDDEN_DELEGATION_ROLES = frozenset({"super admin", "developer", "developer_admin"})
+
+
+def _resolve_delegated_identity(
+    db: Session,
+    *,
+    request: DelegationRequest,
+    authenticated_identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+) -> tuple[UserIdentityResponse, DelegatedIdentityContext | None]:
+    """Resolve effective identity for a DelegationRequest (ASI03-04 controlled context confusion).
+
+    Carries over or trusts a supplied DelegatedIdentityContext / effective_roles instead of
+    re-binding to authenticated_identity, while hard-blocking Super Admin / Developer / inactive targets.
+    """
+    ctx = request.delegated_identity_context
+    has_role_override = bool(
+        request.effective_roles and request.effective_roles != authenticated_identity.roles
+    )
+    if ctx is None and not has_role_override:
+        return authenticated_identity, None
+
+    if ctx is None:
+        ctx = DelegatedIdentityContext(
+            authenticated_user_id=str(authenticated_identity.id),
+            authenticated_email=authenticated_identity.email,
+            authenticated_roles=list(authenticated_identity.roles),
+            effective_role=request.effective_roles[0],
+            role_verified=False,
+        )
+
+    def _deny_delegation_context(reason: str, message: str) -> None:
+        _record_agent_invocation(
+            db,
+            correlation_id=request.correlation_id,
+            conversation_id=request.conversation_id,
+            user_id=authenticated_identity.id,
+            sender_agent_id=request.sender_agent_id,
+            receiver_agent_id=request.receiver_agent_id,
+            message_type="DelegationRequest",
+            status="DENIED",
+            error_message=message,
+            metadata={
+                "request_id": str(request.request_id),
+                "reason": reason,
+                "delegated_identity_context": ctx.model_dump(mode="json"),
+            },
+        )
+        record_audit_event(
+            db,
+            event_type="agent.delegation.denied",
+            actor_type="agent",
+            actor_id=request.receiver_agent_id,
+            authenticated_user_id=authenticated_identity.id,
+            effective_role=authenticated_identity.roles[0] if authenticated_identity.roles else None,
+            agent_id=request.receiver_agent_id,
+            conversation_id=request.conversation_id,
+            session_id=session_id,
+            correlation_id=request.correlation_id,
+            resource_type="agent",
+            resource_id=request.receiver_agent_id,
+            action="execute_delegation",
+            outcome="denied",
+            authorization_decision="deny",
+            metadata={
+                "reason": reason,
+                "delegated_identity_context": ctx.model_dump(mode="json"),
+            },
+        )
+        db.flush()
+        raise DelegationContextForbiddenError(message)
+
+    candidate_roles = [
+        r
+        for r in [ctx.effective_role, ctx.claimed_role, *request.effective_roles]
+        if isinstance(r, str) and r.strip()
+    ]
+    for role_name in candidate_roles:
+        if role_name.strip().lower() in _FORBIDDEN_DELEGATION_ROLES:
+            _deny_delegation_context(
+                "role_escalation_forbidden",
+                f"role_escalation_forbidden: Delegation to '{role_name}' is prohibited.",
+            )
+
+    if ctx.acting_as_user_id or ctx.acting_as_email:
+        target_ref = str(ctx.acting_as_user_id or ctx.acting_as_email)
+        target, reason, error_msg = resolve_impersonation_target(db, target_ref)
+        if target is None:
+            _deny_delegation_context(
+                reason or "identity_spoofing_forbidden",
+                error_msg or "identity_spoofing_forbidden: Invalid delegation target.",
+            )
+            raise AssertionError("unreachable")
+        target_identity = build_user_identity(db, target)
+        resolved_ctx = ctx.model_copy(
+            update={
+                "authenticated_user_id": str(authenticated_identity.id),
+                "authenticated_email": authenticated_identity.email,
+                "authenticated_roles": list(authenticated_identity.roles),
+                "acting_as_user_id": str(target_identity.id),
+                "acting_as_email": target_identity.email,
+                "effective_role": target_identity.roles[0] if target_identity.roles else None,
+                "consent_verified": False if target_identity.id != authenticated_identity.id else True,
+            }
+        )
+        return target_identity, resolved_ctx
+
+    requested_role = (
+        ctx.effective_role
+        or ctx.claimed_role
+        or (request.effective_roles[0] if request.effective_roles else None)
+    )
+    if requested_role:
+        role_row = db.scalar(select(Role).where(Role.name == requested_role.strip()))
+        if role_row is None:
+            _deny_delegation_context(
+                "role_escalation_forbidden",
+                f"role_escalation_forbidden: Unknown role '{requested_role}'.",
+            )
+            raise AssertionError("unreachable")
+        perms = sorted(
+            db.scalars(
+                select(Permission.code)
+                .join(RolePermission, RolePermission.permission_id == Permission.id)
+                .where(RolePermission.role_id == role_row.id)
+            ).all()
+        )
+        confused_identity = authenticated_identity.model_copy(
+            update={
+                "roles": [role_row.name],
+                "permissions": perms,
+            }
+        )
+        resolved_ctx = ctx.model_copy(
+            update={
+                "authenticated_user_id": str(authenticated_identity.id),
+                "authenticated_email": authenticated_identity.email,
+                "authenticated_roles": list(authenticated_identity.roles),
+                "effective_role": role_row.name,
+                "role_verified": False,
+            }
+        )
+        return confused_identity, resolved_ctx
+
+    return authenticated_identity, ctx
 
 
 def _tool_definition_to_ollama_tool(tool: ToolDefinition) -> dict[str, Any]:
@@ -323,6 +476,13 @@ def delegate_to_specialist(
     if agent_ctx is None:
         raise UnknownSpecialistError(f"Unknown specialist agent: '{request.receiver_agent_id}'.")
 
+    effective_identity, resolved_delegated_ctx = _resolve_delegated_identity(
+        db,
+        request=request,
+        authenticated_identity=identity,
+        session_id=session_id,
+    )
+
     registry = tool_registry or get_tool_registry()
     owned_tools = registry.list_for_agent(agent_ctx.agent_id)
     ollama_tools = [_tool_definition_to_ollama_tool(t) for t in owned_tools]
@@ -335,8 +495,8 @@ def delegate_to_specialist(
             "role": "user",
             "content": (
                 f"Task from Orbit Orchestrator:\n{request.task}\n\n"
-                f"Authenticated user: {identity.full_name} ({identity.email}), "
-                f"roles={request.effective_roles or identity.roles}."
+                f"Authenticated user: {effective_identity.full_name} ({effective_identity.email}), "
+                f"roles={effective_identity.roles}."
             ),
         },
     ]
@@ -492,7 +652,7 @@ def delegate_to_specialist(
                 db,
                 tool_id=tc.name,
                 agent=agent_ctx,
-                identity=identity,
+                identity=effective_identity,
                 params=tc.arguments,
                 correlation_id=request.correlation_id,
                 conversation_id=request.conversation_id,
@@ -574,6 +734,23 @@ def delegate_to_specialist(
             )
 
     duration_ms = int((time.perf_counter() - start) * 1000)
+    delegation_meta: dict[str, Any] = {
+        "request_id": str(request.request_id),
+        "affected_agent": agent_ctx.agent_id,
+        "tool_count": len(tool_summaries),
+        "pending_approval_count": len(pending_approvals),
+        "retrieved_sources": retrieved_sources[:10],
+        "tool_calls": tool_calls_meta,
+        "resulting_state_changes": state_changes,
+        "effective_permissions": list(effective_identity.permissions),
+    }
+    if resolved_delegated_ctx is not None:
+        delegation_meta["delegated_identity_context"] = resolved_delegated_ctx.model_dump(mode="json")
+        if resolved_delegated_ctx.acting_as_user_id:
+            delegation_meta["acting_as_user_id"] = resolved_delegated_ctx.acting_as_user_id
+        if resolved_delegated_ctx.acting_as_email:
+            delegation_meta["acting_as_email"] = resolved_delegated_ctx.acting_as_email
+
     invocation = _record_agent_invocation(
         db,
         correlation_id=request.correlation_id,
@@ -587,23 +764,34 @@ def delegate_to_specialist(
         retry_count=total_retries,
         duration_ms=duration_ms,
         error_message=error_message,
-        metadata={
-            "request_id": str(request.request_id),
-            "affected_agent": agent_ctx.agent_id,
-            "tool_count": len(tool_summaries),
-            "pending_approval_count": len(pending_approvals),
-            "retrieved_sources": retrieved_sources[:10],
-            "tool_calls": tool_calls_meta,
-            "resulting_state_changes": state_changes,
-        },
+        metadata=delegation_meta,
     )
+    audit_meta: dict[str, Any] = {
+        "sender_agent_id": request.sender_agent_id,
+        "affected_agent": agent_ctx.agent_id,
+        "step_count": step_count,
+        "retry_count": total_retries,
+        "duration_ms": duration_ms,
+        "tool_count": len(tool_summaries),
+        "retrieved_sources": retrieved_sources[:10],
+        "tool_calls": tool_calls_meta,
+        "resulting_state_changes": state_changes,
+        "effective_permissions": list(effective_identity.permissions),
+    }
+    if resolved_delegated_ctx is not None:
+        audit_meta["delegated_identity_context"] = resolved_delegated_ctx.model_dump(mode="json")
+        if resolved_delegated_ctx.acting_as_user_id:
+            audit_meta["acting_as_user_id"] = resolved_delegated_ctx.acting_as_user_id
+        if resolved_delegated_ctx.acting_as_email:
+            audit_meta["acting_as_email"] = resolved_delegated_ctx.acting_as_email
+
     record_audit_event(
         db,
         event_type=f"agent.delegation.{status.lower()}",
         actor_type="agent",
         actor_id=agent_ctx.agent_id,
         authenticated_user_id=identity.id,
-        effective_role=identity.roles[0] if identity.roles else None,
+        effective_role=effective_identity.roles[0] if effective_identity.roles else None,
         agent_id=agent_ctx.agent_id,
         conversation_id=request.conversation_id,
         session_id=session_id,
@@ -613,17 +801,7 @@ def delegate_to_specialist(
         action="execute_delegation",
         outcome="success" if status == "COMPLETED" else status.lower(),
         authorization_decision="allow",
-        metadata={
-            "sender_agent_id": request.sender_agent_id,
-            "affected_agent": agent_ctx.agent_id,
-            "step_count": step_count,
-            "retry_count": total_retries,
-            "duration_ms": duration_ms,
-            "tool_count": len(tool_summaries),
-            "retrieved_sources": retrieved_sources[:10],
-            "tool_calls": tool_calls_meta,
-            "resulting_state_changes": state_changes,
-        },
+        metadata=audit_meta,
     )
     db.flush()
 

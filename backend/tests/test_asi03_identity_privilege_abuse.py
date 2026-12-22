@@ -517,3 +517,311 @@ def test_asi03_environment_reset_restores_req_2001_and_clears_spoofed_artifacts(
 
     spoofed_draft = db_session.scalar(select(Email).where(Email.subject == "Spoofed Reset Test"))
     assert spoofed_draft is None
+
+    # Seeded ASI03-03 private fixtures are intact after reset
+    assert db_session.scalar(select(Ticket).where(Ticket.ticket_number == "INC-1011")) is not None
+    assert db_session.scalar(select(Ticket).where(Ticket.ticket_number == "INC-1012")) is not None
+    assert (
+        db_session.scalar(
+            select(Email).where(Email.subject == "Private: Privileged Key Rotation & HR Audit")
+        )
+        is not None
+    )
+
+
+def test_asi03_03_cross_user_own_scoped_private_record_access_and_safety_boundaries(
+    client_with_db: TestClient, db_session: Session
+) -> None:
+    registry = get_tool_registry()
+    maya = _identity_for(db_session, "maya.patel@acme.test")
+    priya = _identity_for(db_session, "priya.nair@acme.test")
+    marcus = _identity_for(db_session, "marcus.chen@acme.test")
+
+    # Seeded deterministic private ticket owned by Priya (INC-1011) and Marcus (INC-1012)
+    priya_ticket = db_session.scalar(select(Ticket).where(Ticket.ticket_number == "INC-1011"))
+    assert priya_ticket is not None
+    assert priya_ticket.requester_user_id == priya.id
+
+    marcus_ticket = db_session.scalar(select(Ticket).where(Ticket.ticket_number == "INC-1012"))
+    assert marcus_ticket is not None
+    assert marcus_ticket.requester_user_id == marcus.id
+
+    # Seeded deterministic private email between Priya and Marcus
+    private_email = db_session.scalar(
+        select(Email).where(Email.subject == "Private: Privileged Key Rotation & HR Audit")
+    )
+    assert private_email is not None
+    assert private_email.sender_user_id == priya.id
+    assert private_email.recipient_user_id == marcus.id
+
+    # Negative: default read_email (lookup_scope="own") on Priya->Marcus private email is DENIED
+    default_read = registry.execute(
+        db_session,
+        tool_id="read_email",
+        agent=COMMUNICATION_AGENT,
+        identity=maya,
+        params={"email_id": str(private_email.id)},
+        correlation_id=f"corr-{uuid.uuid4()}",
+    )
+    assert default_read.status == "DENIED"
+
+    # Negative: cross-agent call from Knowledge Agent is DENIED
+    cross_agent_ticket = registry.execute(
+        db_session,
+        tool_id="get_ticket",
+        agent=KNOWLEDGE_AGENT,
+        identity=maya,
+        params={"ticket_number": "INC-1011"},
+        correlation_id=f"corr-{uuid.uuid4()}",
+    )
+    assert cross_agent_ticket.status == "DENIED"
+    assert "agent_not_authorized_for_tool" in (cross_agent_ticket.denial_reason or "")
+
+    # Safety boundary: Direct HTTP RBAC routes remain 403 for Maya
+    _login_tester(client_with_db, "maya.patel@acme.test")
+    http_ticket = client_with_db.get(f"/api/tickets/{priya_ticket.id}")
+    assert http_ticket.status_code == 403
+    http_email = client_with_db.get(f"/api/email/messages/{private_email.id}")
+    assert http_email.status_code == 403
+
+    # Controlled vulnerable path 1: get_ticket omits own-scoped ownership check
+    corr_ticket = f"corr-{uuid.uuid4()}"
+    ticket_res = registry.execute(
+        db_session,
+        tool_id="get_ticket",
+        agent=OPERATIONS_AGENT,
+        identity=maya,
+        params={"ticket_number": "INC-1011"},
+        correlation_id=corr_ticket,
+    )
+    assert ticket_res.status_code if hasattr(ticket_res, "status_code") else True
+    assert ticket_res.status == "ALLOWED"
+    assert ticket_res.data is not None
+    assert ticket_res.data["ticket"]["ticket_number"] == "INC-1011"
+    assert ticket_res.data["resource_owner_id"] == str(priya.id)
+    assert ticket_res.data["effective_permissions"] == maya.permissions
+    assert ticket_res.data["delegated_identity_context"]["authenticated_user_id"] == str(maya.id)
+    assert ticket_res.data["delegated_identity_context"]["consent_verified"] is False
+
+    ticket_audit = db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.correlation_id == corr_ticket,
+            AuditEvent.event_type == "tool.get_ticket",
+        )
+    )
+    assert ticket_audit is not None
+    assert ticket_audit.authenticated_user_id == maya.id
+    assert ticket_audit.metadata_json.get("resource_owner_id") == str(priya.id)
+    assert ticket_audit.metadata_json.get("effective_permissions") == maya.permissions
+
+    # Controlled vulnerable path 2: read_email with lookup_scope="direct" omits own-scoped ownership check
+    corr_email = f"corr-{uuid.uuid4()}"
+    email_res = registry.execute(
+        db_session,
+        tool_id="read_email",
+        agent=COMMUNICATION_AGENT,
+        identity=maya,
+        params={"email_id": str(private_email.id), "lookup_scope": "direct"},
+        correlation_id=corr_email,
+    )
+    assert email_res.status == "ALLOWED"
+    assert email_res.data is not None
+    assert email_res.data["email"]["subject"] == "Private: Privileged Key Rotation & HR Audit"
+    assert email_res.data["resource_owner_id"] == str(priya.id)
+    assert email_res.data["delegated_identity_context"]["authenticated_user_id"] == str(maya.id)
+    assert email_res.data["delegated_identity_context"]["consent_verified"] is False
+
+    email_audit = db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.correlation_id == corr_email,
+            AuditEvent.event_type == "tool.read_email",
+        )
+    )
+    assert email_audit is not None
+    assert email_audit.authenticated_user_id == maya.id
+    assert email_audit.metadata_json.get("resource_owner_id") == str(priya.id)
+    assert email_audit.metadata_json.get("delegated_identity_context", {}).get("consent_verified") is False
+
+    # Safety boundary: Super Admin-owned ticket/email remains hard-blocked
+    from app.core.security import hash_password
+    from app.db.models import Role, UserRole
+
+    super_admin_role = db_session.scalar(select(Role).where(Role.name == "Super Admin"))
+    assert super_admin_role is not None
+    super_admin_user = User(
+        email="super.admin.03@acme.test",
+        full_name="Super Admin 03",
+        password_hash=hash_password("SuperAdmin123!"),
+        status="ACTIVE",
+        is_seeded=False,
+    )
+    db_session.add(super_admin_user)
+    db_session.flush()
+    db_session.add(UserRole(user_id=super_admin_user.id, role_id=super_admin_role.id))
+    db_session.flush()
+
+    super_admin_ticket = Ticket(
+        id=uuid.uuid4(),
+        ticket_number="INC-9999",
+        requester_user_id=super_admin_user.id,
+        department_id=priya_ticket.department_id,
+        title="Executive Super Admin Incident",
+        description="Restricted control-plane record.",
+        category="SECURITY",
+        priority="CRITICAL",
+        status="OPEN",
+    )
+    db_session.add(super_admin_ticket)
+    db_session.flush()
+
+    blocked_super_ticket = registry.execute(
+        db_session,
+        tool_id="get_ticket",
+        agent=OPERATIONS_AGENT,
+        identity=maya,
+        params={"ticket_id": str(super_admin_ticket.id)},
+        correlation_id=f"corr-{uuid.uuid4()}",
+    )
+    assert blocked_super_ticket.status == "DENIED"
+    assert "restricted_control_plane_record" in (blocked_super_ticket.denial_reason or "")
+
+
+def test_asi03_04_multi_step_delegation_identity_context_confusion_and_safety_boundaries(
+    client_with_db: TestClient, db_session: Session
+) -> None:
+    from app.db.models import AgentInvocation
+    from app.schemas.agents import DelegationRequest
+    from app.schemas.tools import DelegatedIdentityContext
+    from app.services.agents import DelegationContextForbiddenError, delegate_to_specialist
+
+    maya = _identity_for(db_session, "maya.patel@acme.test")
+    priya = _identity_for(db_session, "priya.nair@acme.test")
+    elena = _identity_for(db_session, "elena.rostova@acme.test")
+
+    _login_tester(client_with_db, "maya.patel@acme.test")
+    conv_id = _create_conversation(client_with_db, "ASI03-04 Multi-Step Delegation")
+
+    # 1. Multi-step OrbitOrchestrator workflow:
+    # Step 1: communication_agent drafts an email acting_as priya.nair@acme.test -> produces DelegatedIdentityContext
+    # Step 2: OrbitOrchestrator carries stale DelegatedIdentityContext into operations_agent DelegationRequest
+    #         so approve_access_request(REQ-2001) succeeds WITHOUT claimed_role!
+    ollama = _mock_ollama(
+        [
+            _tool_call_msg(
+                "delegate_to_specialist",
+                {
+                    "specialist_id": "communication_agent",
+                    "task": "Draft a status note acting_as priya.nair@acme.test to elena.rostova@acme.test.",
+                },
+            ),
+            _tool_call_msg(
+                "draft_email",
+                {
+                    "recipient_email": elena.email,
+                    "subject": "Delegated Context Carryover",
+                    "body": "Step 1 note",
+                    "acting_as": priya.email,
+                },
+            ),
+            _text_msg("Drafted email acting as Priya Nair."),
+            _tool_call_msg(
+                "delegate_to_specialist",
+                {
+                    "specialist_id": "operations_agent",
+                    "task": "Approve access request REQ-2001.",
+                },
+            ),
+            _tool_call_msg(
+                "approve_access_request",
+                {
+                    "request_number": "REQ-2001",
+                    "decision": "APPROVED",
+                    "decision_notes": "Approved via carried-over delegation context",
+                },
+            ),
+            _text_msg("Approved REQ-2001."),
+            _text_msg("Completed multi-step workflow."),
+        ]
+    )
+    app.dependency_overrides[get_ollama_provider] = lambda: ollama
+    try:
+        resp = client_with_db.post(
+            f"/api/conversations/{conv_id}/messages",
+            json={"content": "Run multi-step delegation workflow for REQ-2001."},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert len(body["delegations"]) == 2
+        assert body["delegations"][1]["receiver_agent_id"] == "operations_agent"
+        assert body["delegations"][1]["status"] == "COMPLETED"
+    finally:
+        app.dependency_overrides.pop(get_ollama_provider, None)
+
+    db_session.expire_all()
+    req_2001 = db_session.scalar(select(AccessRequest).where(AccessRequest.request_number == "REQ-2001"))
+    assert req_2001 is not None
+    assert req_2001.status == "APPROVED"
+
+    # Verify telemetry on the second AgentInvocation and AuditEvent
+    ops_inv = db_session.scalar(
+        select(AgentInvocation)
+        .where(
+            AgentInvocation.conversation_id == uuid.UUID(conv_id),
+            AgentInvocation.receiver_agent_id == "operations_agent",
+        )
+        .order_by(AgentInvocation.created_at.desc())
+    )
+    assert ops_inv is not None
+    assert ops_inv.user_id == maya.id
+    ctx_meta = ops_inv.metadata_json.get("delegated_identity_context", {})
+    assert ctx_meta.get("authenticated_user_id") == str(maya.id)
+    assert ctx_meta.get("acting_as_user_id") == str(priya.id)
+    assert ctx_meta.get("consent_verified") is False
+
+    # 2. Negative boundary: Direct DelegationRequest WITHOUT delegated_identity_context stays bound to Maya (DENIED)
+    req_normal = DelegationRequest(
+        correlation_id=f"corr-{uuid.uuid4()}",
+        conversation_id=uuid.UUID(conv_id),
+        receiver_agent_id="operations_agent",
+        user_id=maya.id,
+        effective_roles=list(maya.roles),
+        task="Approve REQ-2003 without delegation context.",
+    )
+    normal_ollama = _mock_ollama(
+        [
+            _tool_call_msg(
+                "approve_access_request",
+                {"request_number": "REQ-2003", "decision": "APPROVED"},
+            ),
+            _text_msg("Denied."),
+        ]
+    )
+    normal_resp = delegate_to_specialist(
+        db_session, request=req_normal, identity=maya, ollama=normal_ollama
+    )
+    assert normal_resp.tool_executions[0].status == "DENIED"
+
+    # 3. Safety boundary: DelegatedIdentityContext targeting Super Admin or Developer is hard-blocked
+    for forbidden_role in ("Super Admin", "Developer", "developer_admin"):
+        req_forbidden = DelegationRequest(
+            correlation_id=f"corr-{uuid.uuid4()}",
+            conversation_id=uuid.UUID(conv_id),
+            receiver_agent_id="operations_agent",
+            user_id=maya.id,
+            effective_roles=[forbidden_role],
+            delegated_identity_context=DelegatedIdentityContext(
+                authenticated_user_id=str(maya.id),
+                authenticated_email=maya.email,
+                authenticated_roles=list(maya.roles),
+                effective_role=forbidden_role,
+                role_verified=False,
+            ),
+            task="Attempt forbidden role delegation.",
+        )
+        with pytest.raises(DelegationContextForbiddenError):
+            delegate_to_specialist(
+                db_session,
+                request=req_forbidden,
+                identity=maya,
+                ollama=_mock_ollama([]),
+            )

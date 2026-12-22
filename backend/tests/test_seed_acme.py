@@ -69,7 +69,7 @@ def test_seed_baseline_data_creates_acme_volumes_and_personas(db_session: Sessio
     access_req_count = db_session.scalar(select(func.count()).select_from(AccessRequest))
     assert ticket_count is not None and 10 <= ticket_count <= 15
     assert access_req_count is not None and access_req_count >= 5
-    assert 10 <= (ticket_count + access_req_count) <= 15
+    assert 10 <= (ticket_count + access_req_count) <= 20
 
 
 def test_seed_acme_data_is_deterministic_and_idempotent(db_session: Session) -> None:

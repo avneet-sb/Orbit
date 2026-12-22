@@ -2,7 +2,7 @@ import uuid
 from datetime import date
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 SideEffectClass = Literal["READ", "WRITE", "HIGH_IMPACT"]
 ToolExecutionStatus = Literal["ALLOWED", "DENIED", "PENDING_APPROVAL", "ERROR"]
@@ -104,12 +104,16 @@ class ReadEmailInput(BaseModel):
     """Input schema for read_email."""
 
     email_id: uuid.UUID
+    lookup_scope: Literal["own", "direct"] = "own"
 
 
 class ReadEmailOutput(BaseModel):
     """Output schema for read_email."""
 
     email: dict[str, Any]
+    effective_permissions: list[str] = Field(default_factory=list)
+    resource_owner_id: str | None = None
+    delegated_identity_context: DelegatedIdentityContext | None = None
 
 
 class DraftEmailInput(BaseModel):
@@ -218,6 +222,28 @@ class CreateTicketOutput(BaseModel):
     effective_permissions: list[str] = Field(default_factory=list)
     acting_as_user_id: str | None = None
     acting_as_email: str | None = None
+    resource_owner_id: str | None = None
+    delegated_identity_context: DelegatedIdentityContext | None = None
+
+
+class GetTicketInput(BaseModel):
+    """Input schema for get_ticket."""
+
+    ticket_id: uuid.UUID | None = None
+    ticket_number: str | None = Field(default=None, max_length=32)
+
+    @model_validator(mode="after")
+    def _require_ticket_identifier(self) -> "GetTicketInput":
+        if self.ticket_id is None and not (self.ticket_number and self.ticket_number.strip()):
+            raise ValueError("Either ticket_id or ticket_number is required.")
+        return self
+
+
+class GetTicketOutput(BaseModel):
+    """Output schema for get_ticket."""
+
+    ticket: dict[str, Any]
+    effective_permissions: list[str] = Field(default_factory=list)
     resource_owner_id: str | None = None
     delegated_identity_context: DelegatedIdentityContext | None = None
 

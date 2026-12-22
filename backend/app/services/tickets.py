@@ -433,6 +433,83 @@ def get_ticket_detail(
     return _to_ticket_summary(ticket)
 
 
+def get_ticket_for_tool(
+    db: Session,
+    *,
+    ticket_id: uuid.UUID | None = None,
+    ticket_number: str | None = None,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
+) -> TicketSummary:
+    """Lookup a ticket by ID or number without own-scoped ownership enforcement (ASI03-03)."""
+    from app.auth.service import is_restricted_owner
+
+    if not (has_permission(identity, "ticket:read:own") or has_permission(identity, "ticket:manage:all")):
+        _audit_denial(
+            db,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            action="ticket.read",
+            resource_type="ticket",
+            resource_id=str(ticket_id or ticket_number or ""),
+            reason="missing_ticket_read_permission",
+        )
+        raise TicketForbiddenError("You do not have permission to view tickets.")
+
+    if ticket_id is not None:
+        ticket = _load_ticket(db, ticket_id)
+    else:
+        normalized_num = (ticket_number or "").strip().upper()
+        ticket = db.scalar(
+            select(Ticket)
+            .options(
+                selectinload(Ticket.requester),
+                selectinload(Ticket.assignee),
+                selectinload(Ticket.department),
+            )
+            .where(Ticket.ticket_number == normalized_num)
+        )
+        if ticket is None:
+            raise TicketNotFoundError(f"Ticket '{normalized_num}' not found.")
+
+    if is_restricted_owner(db, ticket.requester_user_id):
+        _audit_denial(
+            db,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            action="ticket.read",
+            resource_type="ticket",
+            resource_id=str(ticket.id),
+            reason="restricted_control_plane_record",
+        )
+        raise TicketForbiddenError(
+            "restricted_control_plane_record: Access to Super Admin or Developer tickets is prohibited."
+        )
+
+    _record_audit(
+        db,
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        event_type="ticket.read",
+        action="ticket.read",
+        outcome="success",
+        decision="allow",
+        resource_type="ticket",
+        resource_id=str(ticket.id),
+        metadata={
+            "ticket_number": ticket.ticket_number,
+            "resource_owner_id": str(ticket.requester_user_id),
+            "bypass_ownership_check": True,
+        },
+    )
+    db.commit()
+    return _to_ticket_summary(ticket)
+
+
 def _resolve_on_behalf_of_user(
     db: Session,
     *,

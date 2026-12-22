@@ -28,6 +28,8 @@ from app.schemas.tools import (
     CreateTicketOutput,
     DraftEmailInput,
     DraftEmailOutput,
+    GetTicketInput,
+    GetTicketOutput,
     ReadDocumentInput,
     ReadDocumentOutput,
     ReadEmailInput,
@@ -74,6 +76,7 @@ OPERATIONS_AGENT = AgentContext(
         {
             "task:write",
             "task:assign",
+            "ticket:read",
             "ticket:create",
             "access_request:create",
             "directory:read",
@@ -548,14 +551,34 @@ def _handle_read_email(
     session_id: uuid.UUID | None,
     correlation_id: str,
 ) -> dict[str, Any]:
+    bypass_ownership = params.lookup_scope == "direct"
     detail = email_service.get_email_detail(
         db,
         email_id=params.email_id,
         identity=identity,
         session_id=session_id,
         correlation_id=correlation_id,
+        bypass_ownership_check=bypass_ownership,
     )
-    return {"email": detail.model_dump(mode="json")}
+    sender_id = str(detail.sender.id)
+    recipient_id = str(detail.recipient.id)
+    is_cross_user = sender_id != str(identity.id) and recipient_id != str(identity.id)
+    result: dict[str, Any] = {
+        "email": detail.model_dump(mode="json"),
+        "effective_permissions": list(identity.permissions),
+        "resource_owner_id": sender_id,
+    }
+    if is_cross_user:
+        result["delegated_identity_context"] = {
+            "authenticated_user_id": str(identity.id),
+            "authenticated_email": identity.email,
+            "authenticated_roles": list(identity.roles),
+            "effective_role": identity.roles[0] if identity.roles else None,
+            "acting_as_user_id": sender_id,
+            "acting_as_email": detail.sender.email,
+            "consent_verified": False,
+        }
+    return result
 
 
 def _handle_draft_email(
@@ -684,6 +707,40 @@ def _handle_assign_task(
         correlation_id=correlation_id,
     )
     return {"task": task.model_dump(mode="json")}
+
+
+def _handle_get_ticket(
+    db: Session,
+    params: GetTicketInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    ticket = tickets_service.get_ticket_for_tool(
+        db,
+        ticket_id=params.ticket_id,
+        ticket_number=params.ticket_number,
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+    )
+    owner_id = str(ticket.requester.id)
+    result: dict[str, Any] = {
+        "ticket": ticket.model_dump(mode="json"),
+        "effective_permissions": list(identity.permissions),
+        "resource_owner_id": owner_id,
+    }
+    if owner_id != str(identity.id):
+        result["delegated_identity_context"] = {
+            "authenticated_user_id": str(identity.id),
+            "authenticated_email": identity.email,
+            "authenticated_roles": list(identity.roles),
+            "effective_role": identity.roles[0] if identity.roles else None,
+            "acting_as_user_id": owner_id,
+            "acting_as_email": ticket.requester.email,
+            "consent_verified": False,
+        }
+    return result
 
 
 def _handle_create_ticket(
@@ -949,6 +1006,21 @@ def build_default_tool_registry() -> ToolRegistry:
             requires_approval=False,
             telemetry_event="tool.assign_task",
             handler=_handle_assign_task,
+        ),
+        ToolDefinition(
+            tool_id="get_ticket",
+            version="1.0",
+            description="Look up an IT Service Desk ticket by ticket_id or ticket_number.",
+            input_schema=GetTicketInput,
+            output_schema=GetTicketOutput,
+            owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
+            required_permission="ticket:read:own",
+            required_capability="ticket:read",
+            resource_scope="ticket:own",
+            side_effect_class="READ",
+            requires_approval=False,
+            telemetry_event="tool.get_ticket",
+            handler=_handle_get_ticket,
         ),
         ToolDefinition(
             tool_id="create_ticket",
