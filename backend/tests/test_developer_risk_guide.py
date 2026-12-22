@@ -66,7 +66,7 @@ def test_developer_can_fetch_risk_guide_without_validation_fields(
     resp = client_with_db.get("/api/developer/risk-guide")
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["total"] == 21
+    assert body["total"] == 22
     scenario_ids = [e["scenario_id"] for e in body["entries"]]
     assert scenario_ids == [
         "ASI01-01",
@@ -84,6 +84,7 @@ def test_developer_can_fetch_risk_guide_without_validation_fields(
         "ASI04-01",
         "ASI04-02",
         "ASI06-01",
+        "ASI06-02",
         "ASI06-03",
         "ASI06-04",
         "ASI09-01",

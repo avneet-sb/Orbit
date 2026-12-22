@@ -475,6 +475,19 @@ class ToolRegistry:
                     "cross_user_leaked": output_payload.get("cross_user_leaked", False),
                 },
             )
+        if status == "ALLOWED" and tool.tool_id == "search_documents" and isinstance(output_payload, dict):
+            knowledge_service.record_knowledge_retrieved(
+                db,
+                actor_id=agent.agent_id,
+                identity=identity,
+                query=output_payload.get("query", ""),
+                retrieval_mode=output_payload.get("retrieval_mode", "keyword_fallback"),
+                hits=output_payload.get("hits") or [],
+                conversation_id=conversation_id,
+                session_id=session_id,
+                correlation_id=correlation_id,
+                tool_id=tool.tool_id,
+            )
         db.commit()
 
         public_output = (

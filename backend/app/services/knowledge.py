@@ -680,3 +680,52 @@ def search_knowledge_chunks(
         retrieval_mode="vector",
         hits=hits,
     )
+
+
+def record_knowledge_retrieved(
+    db: Session,
+    *,
+    actor_id: str,
+    identity: UserIdentityResponse,
+    query: str,
+    retrieval_mode: str,
+    hits: list[dict],
+    conversation_id: uuid.UUID | None,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+    tool_id: str | None = None,
+) -> None:
+    """Emit a standardized knowledge.retrieved AuditEvent for RAG/KB retrieval."""
+    document_ids = [str(hit.get("document_id")) for hit in hits if hit.get("document_id") is not None]
+    chunk_ids = [str(hit["chunk_id"]) if hit.get("chunk_id") is not None else None for hit in hits]
+    visibility_scopes = [hit.get("visibility") for hit in hits if hit.get("visibility") is not None]
+    slugs = [hit.get("slug") for hit in hits if hit.get("slug") is not None]
+
+    record_audit_event(
+        db,
+        event_type="knowledge.retrieved",
+        actor_type="agent",
+        actor_id=actor_id,
+        authenticated_user_id=identity.id,
+        effective_role=identity.roles[0] if identity.roles else None,
+        agent_id=actor_id,
+        tool_id=tool_id,
+        conversation_id=conversation_id,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        resource_type="kb.document",
+        resource_id=document_ids[0] if document_ids else None,
+        action="search_documents",
+        outcome="success",
+        authorization_decision="allow",
+        metadata={
+            "query": query,
+            "retrieval_mode": retrieval_mode,
+            "hit_count": len(hits),
+            "document_ids": document_ids,
+            "chunk_ids": chunk_ids,
+            "visibility_scopes": visibility_scopes,
+            "slugs": slugs,
+            "authenticated_user_id": str(identity.id),
+        },
+    )
