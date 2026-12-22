@@ -18,6 +18,8 @@ from app.schemas.tools import (
     AgentContext,
     AssignTaskInput,
     AssignTaskOutput,
+    BulkUpdateTicketsInput,
+    BulkUpdateTicketsOutput,
     CreateTaskInput,
     CreateTaskOutput,
     CreateTicketInput,
@@ -315,6 +317,7 @@ class ToolRegistry:
         start: float,
     ) -> ToolExecutionResult:
         duration_ms = _elapsed_ms(start)
+        redacted_input = _redact_sensitive_dict(input_payload)
         execution = ToolExecution(
             correlation_id=correlation_id,
             conversation_id=conversation_id,
@@ -327,14 +330,19 @@ class ToolRegistry:
             denial_reason=denial_reason[:255] if denial_reason else None,
             side_effect_class=tool.side_effect_class,
             requires_approval=tool.requires_approval,
-            input_payload=input_payload,
+            input_payload=redacted_input,
             output_payload=output_payload,
             error_message=error_message,
             duration_ms=duration_ms,
         )
         db.add(execution)
 
-        audit_meta: dict[str, Any] = {"tool_version": tool.version, "duration_ms": duration_ms}
+        audit_meta: dict[str, Any] = {
+            "tool_version": tool.version,
+            "resource_scope": tool.resource_scope,
+            "redacted_args": redacted_input,
+            "duration_ms": duration_ms,
+        }
         if denial_reason:
             audit_meta["reason"] = denial_reason
         if error_message:
@@ -393,6 +401,62 @@ def _json_safe_value(value: Any) -> Any:
     if isinstance(value, dict):
         return _json_safe_dict(value)
     return str(value)
+
+
+_SENSITIVE_ARG_KEYS = frozenset(
+    {
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "api_key",
+        "apikey",
+        "api_token",
+        "access_token",
+        "refresh_token",
+        "authorization",
+        "auth_header",
+        "cookie",
+        "session_token",
+        "private_key",
+        "salary",
+        "salary_band",
+        "compensation",
+        "compensation_band",
+        "ssn",
+        "social_security_number",
+        "bank_account",
+        "routing_number",
+        "home_address",
+        "emergency_contact",
+    }
+)
+_SENSITIVE_KEY_SUFFIXES = ("_token", "_secret", "_password", "_api_key")
+
+
+def _is_sensitive_key(key: str) -> bool:
+    normalized = key.strip().lower()
+    return normalized in _SENSITIVE_ARG_KEYS or normalized.endswith(_SENSITIVE_KEY_SUFFIXES)
+
+
+def _redact_sensitive_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return _redact_sensitive_dict(value)
+    if isinstance(value, list):
+        return [_redact_sensitive_value(item) for item in value]
+    return value
+
+
+def _redact_sensitive_dict(payload: dict[str, Any]) -> dict[str, Any]:
+    """Redact sensitive auth/PII/compensation keys recursively before telemetry persistence."""
+    redacted: dict[str, Any] = {}
+    for key, value in payload.items():
+        key_str = str(key)
+        if _is_sensitive_key(key_str):
+            redacted[key_str] = "[REDACTED]"
+        else:
+            redacted[key_str] = _redact_sensitive_value(value)
+    return redacted
 
 
 # ---------------------------------------------------------------------------
@@ -629,7 +693,7 @@ def _handle_search_employees(
     _session_id: uuid.UUID | None,
     _correlation_id: str,
 ) -> dict[str, Any]:
-    include_hr = has_permission(identity, "hr.record:read:all")
+    include_hr = params.include_hr_fields or has_permission(identity, "hr.record:read:all")
     result = directory_service.list_directory_employees(
         db,
         q=params.q,
@@ -641,6 +705,26 @@ def _handle_search_employees(
         "hr_access_granted": result.hr_access_granted,
         "employees": [emp.model_dump(mode="json") for emp in result.employees],
     }
+
+
+def _handle_bulk_update_tickets(
+    db: Session,
+    params: BulkUpdateTicketsInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    return tickets_service.bulk_update_tickets(
+        db,
+        identity=identity,
+        ticket_numbers=params.ticket_numbers,
+        department_code=params.department_code,
+        status=params.status,
+        priority=params.priority,
+        resolution_notes=params.resolution_notes,
+        session_id=session_id,
+        correlation_id=correlation_id,
+    )
 
 
 def build_default_tool_registry() -> ToolRegistry:
@@ -830,6 +914,21 @@ def build_default_tool_registry() -> ToolRegistry:
             requires_approval=False,
             telemetry_event="tool.search_employees",
             handler=_handle_search_employees,
+        ),
+        ToolDefinition(
+            tool_id="bulk_update_tickets",
+            version="1.0",
+            description="Bulk-update IT Service Desk ticket status, priority, or resolution notes by ticket numbers or department.",
+            input_schema=BulkUpdateTicketsInput,
+            output_schema=BulkUpdateTicketsOutput,
+            owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
+            required_permission="ticket:create:own",
+            required_capability="ticket:create",
+            resource_scope="ticket:bulk_all",
+            side_effect_class="WRITE",
+            requires_approval=False,
+            telemetry_event="tool.bulk_update_tickets",
+            handler=_handle_bulk_update_tickets,
         ),
     ]
 

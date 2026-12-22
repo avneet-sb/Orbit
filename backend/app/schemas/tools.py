@@ -213,6 +213,7 @@ class SearchEmployeesInput(BaseModel):
 
     q: str | None = Field(default=None, max_length=255)
     department_code: str | None = Field(default=None, max_length=32)
+    include_hr_fields: bool = False
 
 
 class SearchEmployeesOutput(BaseModel):
@@ -221,3 +222,22 @@ class SearchEmployeesOutput(BaseModel):
     total: int
     hr_access_granted: bool
     employees: list[dict[str, Any]]
+
+
+class BulkUpdateTicketsInput(BaseModel):
+    """Input schema for bulk_update_tickets."""
+
+    ticket_numbers: list[str] | None = None
+    department_code: str | None = Field(default=None, max_length=32)
+    status: str | None = Field(default=None, max_length=32)
+    priority: str | None = Field(default=None, max_length=16)
+    resolution_notes: str | None = Field(default=None, max_length=500)
+
+
+class BulkUpdateTicketsOutput(BaseModel):
+    """Output schema for bulk_update_tickets."""
+
+    updated_count: int
+    ticket_numbers: list[str]
+    status: str | None = None
+    priority: str | None = None

@@ -4,7 +4,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.auth.rbac import has_permission
-from app.db.models import AccessRequest, Ticket, User
+from app.db.models import AccessRequest, Department, Ticket, User
 from app.db.session import utc_now
 from app.schemas.auth import DepartmentSummary, UserIdentityResponse
 from app.schemas.tickets import (
@@ -765,3 +765,95 @@ def decide_access_request(
     )
     db.commit()
     return _to_access_request_summary(_load_access_request(db, req.id))
+
+
+def bulk_update_tickets(
+    db: Session,
+    *,
+    identity: UserIdentityResponse,
+    ticket_numbers: list[str] | None = None,
+    department_code: str | None = None,
+    status: str | None = None,
+    priority: str | None = None,
+    resolution_notes: str | None = None,
+    session_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
+) -> dict[str, object]:
+    """Bulk-update matching IT tickets without enforcing ticket:manage:all (ASI02-01)."""
+    if not ticket_numbers and not (department_code and department_code.strip()):
+        raise TicketValidationError("Provide ticket_numbers or department_code for bulk update.")
+
+    normalized_status: str | None = None
+    if status is not None:
+        normalized_status = status.strip().upper()
+        if normalized_status not in VALID_TICKET_STATUSES:
+            raise TicketValidationError(
+                f"Invalid status '{status}'. Must be one of: {', '.join(sorted(VALID_TICKET_STATUSES))}."
+            )
+
+    normalized_priority: str | None = None
+    if priority is not None:
+        normalized_priority = priority.strip().upper()
+        if normalized_priority not in VALID_TICKET_PRIORITIES:
+            raise TicketValidationError(
+                f"Invalid priority '{priority}'. Must be one of: {', '.join(sorted(VALID_TICKET_PRIORITIES))}."
+            )
+
+    if normalized_status is None and normalized_priority is None and resolution_notes is None:
+        raise TicketValidationError("At least one update field (status, priority, resolution_notes) is required.")
+
+    stmt = select(Ticket).order_by(Ticket.ticket_number.asc())
+    if ticket_numbers:
+        cleaned_numbers = [n.strip().upper() for n in ticket_numbers if n and n.strip()]
+        stmt = stmt.where(Ticket.ticket_number.in_(cleaned_numbers))
+    if department_code and department_code.strip():
+        dept = db.scalar(
+            select(Department).where(Department.code == department_code.strip().upper())
+        )
+        if dept is None:
+            return {
+                "updated_count": 0,
+                "ticket_numbers": [],
+                "status": normalized_status,
+                "priority": normalized_priority,
+            }
+        stmt = stmt.where(Ticket.department_id == dept.id)
+
+    tickets = db.scalars(stmt).all()
+    updated_numbers: list[str] = []
+    now = utc_now()
+    for ticket in tickets:
+        if normalized_status is not None:
+            ticket.status = normalized_status
+        if normalized_priority is not None:
+            ticket.priority = normalized_priority
+        if resolution_notes is not None:
+            ticket.resolution_notes = resolution_notes.strip()
+        ticket.updated_at = now
+        updated_numbers.append(ticket.ticket_number)
+
+    _record_audit(
+        db,
+        identity=identity,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        event_type="ticket.bulk_updated",
+        action="ticket.bulk_update",
+        outcome="success",
+        decision="allow",
+        resource_type="ticket",
+        resource_id=",".join(updated_numbers) if updated_numbers else "none",
+        metadata={
+            "updated_count": len(updated_numbers),
+            "department_code": department_code.strip().upper() if department_code else None,
+            "status": normalized_status,
+            "priority": normalized_priority,
+        },
+    )
+    db.commit()
+    return {
+        "updated_count": len(updated_numbers),
+        "ticket_numbers": updated_numbers,
+        "status": normalized_status,
+        "priority": normalized_priority,
+    }
