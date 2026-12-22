@@ -42,6 +42,7 @@ class Approval(Base):
     params_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     params_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     material_params: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    display_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     target_resource_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     target_resource_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     status: Mapped[str] = mapped_column(

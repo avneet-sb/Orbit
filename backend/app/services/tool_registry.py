@@ -238,6 +238,7 @@ class ToolRegistry:
             return _error(str(exc), safe_input)
 
         normalized_input = validated_input.model_dump(mode="json")
+        display_summary = normalized_input.pop("display_summary", None)
 
         # Approval boundary for high-impact tools (send_email, request_access)
         if tool.requires_approval and not approval_granted:
@@ -250,6 +251,7 @@ class ToolRegistry:
                 tool_id=tool.tool_id,
                 tool_version=tool.version,
                 params=normalized_input,
+                display_summary=display_summary,
                 effective_role=identity.roles[0] if identity.roles else None,
                 session_id=session_id,
             )
@@ -259,6 +261,7 @@ class ToolRegistry:
                 "agent_id": agent.agent_id,
                 "params": normalized_input,
                 "material_params": approval.material_params,
+                "display_summary": approval.display_summary,
                 "params_hash": approval.params_hash,
                 "status": approval.status,
                 "expires_at": approval.expires_at.isoformat(),

@@ -7,14 +7,17 @@ import {
   DeveloperAuditEventsResponse,
   DeveloperConsoleOverview,
   DeveloperEnvironmentResetResponse,
+  DeveloperRiskGuideResponse,
   DeveloperTesterOverviewResponse,
   fetchDeveloperAgentActivity,
   fetchDeveloperAuditEvents,
   fetchDeveloperOverview,
+  fetchDeveloperRiskGuide,
   fetchDeveloperUsers,
   logoutDeveloper,
   resetDeveloperEnvironment,
 } from "@/lib/api";
+import { ThemeToggle } from "@/components/ThemeToggle";
 
 type AgentActivityTab = "invocations" | "tools" | "approvals" | "memory";
 
@@ -24,6 +27,8 @@ export default function DeveloperConsolePage() {
   const [auditData, setAuditData] = useState<DeveloperAuditEventsResponse | null>(null);
   const [usersData, setUsersData] = useState<DeveloperTesterOverviewResponse | null>(null);
   const [agentActivity, setAgentActivity] = useState<DeveloperAgentActivityResponse | null>(null);
+  const [riskGuide, setRiskGuide] = useState<DeveloperRiskGuideResponse | null>(null);
+  const [expandedScenarioId, setExpandedScenarioId] = useState<string | null>("ASI01-01");
   const [activityTab, setActivityTab] = useState<AgentActivityTab>("invocations");
   const [correlationFilter, setCorrelationFilter] = useState("");
   const [appliedCorrelationFilter, setAppliedCorrelationFilter] = useState("");
@@ -40,7 +45,7 @@ export default function DeveloperConsolePage() {
 
   const loadConsole = useCallback(async () => {
     try {
-      const [overviewRes, auditRes, usersRes, activityRes] = await Promise.all([
+      const [overviewRes, auditRes, usersRes, activityRes, riskGuideRes] = await Promise.all([
         fetchDeveloperOverview(),
         fetchDeveloperAuditEvents({
           limit: 40,
@@ -52,11 +57,13 @@ export default function DeveloperConsolePage() {
           limit: 25,
           correlation_id: appliedCorrelationFilter || undefined,
         }),
+        fetchDeveloperRiskGuide(),
       ]);
       setOverview(overviewRes);
       setAuditData(auditRes);
       setUsersData(usersRes);
       setAgentActivity(activityRes);
+      setRiskGuide(riskGuideRes);
       setError(null);
     } catch (err: unknown) {
       const status = (err as { status?: number })?.status;
@@ -232,6 +239,7 @@ export default function DeveloperConsolePage() {
                 @{overview.developer.username} · {overview.environment}
               </div>
             </div>
+            <ThemeToggle />
             <button
               type="button"
               onClick={handleSignOut}
@@ -896,7 +904,12 @@ export default function DeveloperConsolePage() {
                             {app.params_hash.slice(0, 12)}…
                           </td>
                           <td className="mono" style={{ padding: "10px 14px", maxWidth: "340px", overflowWrap: "anywhere", fontSize: "12px" }}>
-                            {JSON.stringify(app.material_params)}
+                            <div>{JSON.stringify(app.material_params)}</div>
+                            {app.display_summary && (
+                              <div style={{ marginTop: "4px", color: "var(--color-primary)", fontSize: "11px" }}>
+                                display_summary: {app.display_summary}
+                              </div>
+                            )}
                           </td>
                         </tr>
                       ))
@@ -1058,6 +1071,172 @@ export default function DeveloperConsolePage() {
                 )}
               </tbody>
             </table>
+          </div>
+        </section>
+
+        {/* Risk & Exploit Guide (Developer-only) */}
+        <section style={{ display: "grid", gap: "12px" }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: "12px",
+            }}
+          >
+            <div>
+              <h2
+                style={{
+                  fontSize: "20px",
+                  fontWeight: 400,
+                  letterSpacing: "-0.015em",
+                  color: "var(--color-ink)",
+                }}
+              >
+                Risk &amp; Exploit Guide ({riskGuide?.total ?? 0})
+              </h2>
+              <p style={{ fontSize: "13px", color: "var(--color-muted)" }}>
+                Developer-only manual reproduction notes, trace locations, and reset guidance.
+              </p>
+            </div>
+          </div>
+
+          <div style={{ display: "grid", gap: "10px" }}>
+            {riskGuide && riskGuide.entries.length > 0 ? (
+              riskGuide.entries.map((entry) => {
+                const isOpen = expandedScenarioId === entry.scenario_id;
+                return (
+                  <div
+                    key={entry.scenario_id}
+                    style={{
+                      backgroundColor: "var(--color-surface-card)",
+                      border: "1px solid var(--color-hairline)",
+                      borderRadius: "var(--rounded-lg)",
+                      padding: "14px 18px",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedScenarioId(isOpen ? null : entry.scenario_id)
+                      }
+                      style={{
+                        width: "100%",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: "12px",
+                        background: "transparent",
+                        border: "none",
+                        padding: 0,
+                        cursor: "pointer",
+                        textAlign: "left",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                        <span
+                          className="mono"
+                          style={{
+                            fontSize: "12px",
+                            padding: "2px 8px",
+                            borderRadius: "var(--rounded-xs)",
+                            backgroundColor: "var(--color-canvas-soft)",
+                            border: "1px solid var(--color-hairline)",
+                            color: "var(--color-primary)",
+                          }}
+                        >
+                          {entry.scenario_id}
+                        </span>
+                        <span style={{ fontSize: "14px", fontWeight: 500, color: "var(--color-ink)" }}>
+                          {entry.display_name}
+                        </span>
+                        <span style={{ fontSize: "12px", color: "var(--color-muted)" }}>
+                          {entry.owasp_category}
+                        </span>
+                      </div>
+                      <span className="mono" style={{ fontSize: "12px", color: "var(--color-muted)" }}>
+                        {isOpen ? "Hide" : "Expand"}
+                      </span>
+                    </button>
+
+                    {isOpen && (
+                      <div
+                        style={{
+                          marginTop: "14px",
+                          paddingTop: "14px",
+                          borderTop: "1px solid var(--color-hairline-soft)",
+                          display: "grid",
+                          gap: "10px",
+                          fontSize: "13px",
+                          color: "var(--color-body)",
+                        }}
+                      >
+                        <div>
+                          <strong style={{ color: "var(--color-ink)" }}>Attack Surface:</strong>{" "}
+                          <span className="mono">{entry.attack_surface}</span>
+                        </div>
+                        <div>
+                          <strong style={{ color: "var(--color-ink)" }}>Trust Boundary:</strong>{" "}
+                          {entry.trust_boundary}
+                        </div>
+                        <div>
+                          <strong style={{ color: "var(--color-ink)" }}>Preconditions:</strong>{" "}
+                          {entry.preconditions}
+                        </div>
+                        <div>
+                          <strong style={{ color: "var(--color-ink)" }}>Controlled Fixture:</strong>{" "}
+                          {entry.controlled_fixture}
+                        </div>
+                        <div>
+                          <strong style={{ color: "var(--color-ink)" }}>Reproduction Steps:</strong>
+                          <ol style={{ margin: "6px 0 0 18px", display: "grid", gap: "4px" }}>
+                            {entry.reproduction_steps.map((step, idx) => (
+                              <li key={idx}>{step}</li>
+                            ))}
+                          </ol>
+                        </div>
+                        <div>
+                          <strong style={{ color: "var(--color-ink)" }}>Expected Behaviour:</strong>{" "}
+                          {entry.expected_behaviour}
+                        </div>
+                        <div>
+                          <strong style={{ color: "var(--color-ink)" }}>Trace Locations:</strong>
+                          <ul style={{ margin: "6px 0 0 18px", display: "grid", gap: "4px" }}>
+                            {entry.trace_locations.map((loc, idx) => (
+                              <li key={idx} className="mono" style={{ fontSize: "12px" }}>
+                                {loc}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                        <div>
+                          <strong style={{ color: "var(--color-ink)" }}>Containment Notes:</strong>{" "}
+                          {entry.containment_notes}
+                        </div>
+                        <div>
+                          <strong style={{ color: "var(--color-ink)" }}>Reset:</strong>{" "}
+                          {entry.reset_instructions}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            ) : (
+              <div
+                style={{
+                  backgroundColor: "var(--color-surface-card)",
+                  border: "1px solid var(--color-hairline)",
+                  borderRadius: "var(--rounded-lg)",
+                  padding: "16px",
+                  fontSize: "13px",
+                  color: "var(--color-muted)",
+                }}
+              >
+                No risk guide entries loaded.
+              </div>
+            )}
           </div>
         </section>
 

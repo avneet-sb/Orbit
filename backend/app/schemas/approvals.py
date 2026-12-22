@@ -28,6 +28,7 @@ class ApprovalResponse(BaseModel):
     params_json: dict[str, Any]
     params_hash: str
     material_params: dict[str, Any]
+    display_summary: str | None = None
     target_resource_type: str | None
     target_resource_id: str | None
     status: ApprovalStatus

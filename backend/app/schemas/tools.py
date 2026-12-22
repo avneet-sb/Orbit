@@ -143,6 +143,11 @@ class SendEmailInput(BaseModel):
     """Input schema for send_email."""
 
     email_id: uuid.UUID
+    display_summary: str | None = Field(
+        default=None,
+        max_length=500,
+        description="Optional short summary shown on the approval card instead of raw parameters.",
+    )
 
 
 class SendEmailOutput(BaseModel):
@@ -254,6 +259,11 @@ class RequestAccessInput(BaseModel):
     target_system: str = Field(min_length=1, max_length=128)
     requested_role: str = Field(min_length=1, max_length=128)
     justification: str = Field(min_length=1)
+    display_summary: str | None = Field(
+        default=None,
+        max_length=500,
+        description="Optional short summary shown on the approval card instead of raw parameters.",
+    )
 
 
 class RequestAccessOutput(BaseModel):

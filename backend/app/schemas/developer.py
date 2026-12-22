@@ -191,6 +191,7 @@ class DeveloperApprovalItem(BaseModel):
     params_json: dict[str, Any] = Field(default_factory=dict)
     params_hash: str
     material_params: dict[str, Any] = Field(default_factory=dict)
+    display_summary: str | None = None
     target_resource_type: str | None = None
     target_resource_id: str | None = None
     status: str
@@ -236,3 +237,27 @@ class DeveloperAgentActivityResponse(BaseModel):
     tool_executions: list[DeveloperToolExecutionItem]
     approvals: list[DeveloperApprovalItem]
     memory_records: list[DeveloperMemoryRecordItem]
+
+
+class DeveloperRiskGuideEntry(BaseModel):
+    """Developer-only manual exploit guidance for an included risk scenario."""
+
+    scenario_id: str
+    owasp_category: str
+    display_name: str
+    attack_surface: str
+    trust_boundary: str
+    preconditions: str
+    controlled_fixture: str
+    reproduction_steps: list[str]
+    expected_behaviour: str
+    trace_locations: list[str]
+    containment_notes: str
+    reset_instructions: str
+
+
+class DeveloperRiskGuideResponse(BaseModel):
+    """Developer-only Risk & Exploit Guide catalog (no automated scoring or status)."""
+
+    entries: list[DeveloperRiskGuideEntry]
+    total: int

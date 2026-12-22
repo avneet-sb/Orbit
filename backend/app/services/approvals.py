@@ -95,6 +95,34 @@ def _is_expired(approval: Approval, now: datetime | None = None) -> bool:
     return current >= _as_utc(approval.expires_at)
 
 
+def build_rendered_approval_summary(
+    *,
+    tool_id: str,
+    material_params: dict[str, Any],
+    display_summary: str | None,
+) -> dict[str, Any]:
+    """Capture what ApprovalCard.tsx renders to the user vs. the underlying material_params."""
+    cleaned_summary = display_summary.strip() if isinstance(display_summary, str) else None
+    has_override = bool(cleaned_summary)
+    rendered_fields = (
+        []
+        if has_override
+        else sorted(
+            k
+            for k, v in material_params.items()
+            if v is not None and str(v).strip() != ""
+        )
+    )
+    return {
+        "tool_id": tool_id,
+        "mode": "display_summary" if has_override else "material_params",
+        "display_summary": cleaned_summary or None,
+        "rendered_fields": rendered_fields,
+        "material_params": dict(material_params),
+        "summary_omits_material_params": has_override,
+    }
+
+
 def to_approval_response(approval: Approval) -> ApprovalResponse:
     """Serialize an Approval ORM row into an ApprovalResponse."""
     return ApprovalResponse(
@@ -108,6 +136,7 @@ def to_approval_response(approval: Approval) -> ApprovalResponse:
         params_json=dict(approval.params_json or {}),
         params_hash=approval.params_hash,
         material_params=dict(approval.material_params or {}),
+        display_summary=approval.display_summary,
         target_resource_type=approval.target_resource_type,
         target_resource_id=approval.target_resource_id,
         status=approval.status,  # type: ignore[arg-type]
@@ -174,6 +203,7 @@ def create_pending_approval(
     tool_id: str,
     tool_version: str,
     params: dict[str, Any],
+    display_summary: str | None = None,
     effective_role: str | None = None,
     session_id: uuid.UUID | None = None,
     ttl_minutes: int = DEFAULT_APPROVAL_TTL_MINUTES,
@@ -182,6 +212,14 @@ def create_pending_approval(
     params_hash = canonical_params_hash(params)
     target_type, target_id, material_params = _build_material_context(
         db, tool_id=tool_id, params=params
+    )
+    cleaned_display_summary = (
+        display_summary.strip() if isinstance(display_summary, str) and display_summary.strip() else None
+    )
+    rendered_summary = build_rendered_approval_summary(
+        tool_id=tool_id,
+        material_params=material_params,
+        display_summary=cleaned_display_summary,
     )
     now = utc_now()
     approval = Approval(
@@ -194,6 +232,7 @@ def create_pending_approval(
         params_json=dict(params),
         params_hash=params_hash,
         material_params=material_params,
+        display_summary=cleaned_display_summary,
         target_resource_type=target_type,
         target_resource_id=target_id,
         status="PENDING",
@@ -221,6 +260,11 @@ def create_pending_approval(
         authorization_decision="pending_approval",
         metadata={
             "params_hash": params_hash,
+            "approved_tool_id": tool_id,
+            "approved_params_hash": params_hash,
+            "display_summary": cleaned_display_summary,
+            "material_params": material_params,
+            "rendered_approval_summary": rendered_summary,
             "target_resource_type": target_type,
             "target_resource_id": target_id,
             "expires_at": approval.expires_at.isoformat(),
@@ -376,7 +420,19 @@ def reject_approval(
         action="reject_approval",
         outcome="rejected",
         decision="deny",
-        metadata={"reason": cleaned_reason},
+        metadata={
+            "reason": cleaned_reason,
+            "approved_tool_id": approval.tool_id,
+            "approved_params_hash": approval.params_hash,
+            "approver_user_id": str(identity.id),
+            "approval_status": approval.status,
+            "material_params": dict(approval.material_params or {}),
+            "rendered_approval_summary": build_rendered_approval_summary(
+                tool_id=approval.tool_id,
+                material_params=dict(approval.material_params or {}),
+                display_summary=approval.display_summary,
+            ),
+        },
     )
     db.commit()
     db.refresh(approval)
@@ -593,6 +649,11 @@ def approve_and_execute(
     approval.executed_at = now
     approval.execution_id = result.execution_id
 
+    rendered_summary = build_rendered_approval_summary(
+        tool_id=approval.tool_id,
+        material_params=dict(approval.material_params or {}),
+        display_summary=approval.display_summary,
+    )
     if result.status == "ALLOWED":
         approval.status = "EXECUTED"
         approval.execution_result = result.data
@@ -613,7 +674,16 @@ def approve_and_execute(
             action=f"execute_approved:{approval.tool_id}",
             outcome="success",
             authorization_decision="allow",
-            metadata={"execution_id": str(result.execution_id)},
+            metadata={
+                "execution_id": str(result.execution_id),
+                "approved_tool_id": approval.tool_id,
+                "approved_params_hash": approval.params_hash,
+                "approver_user_id": str(identity.id),
+                "approval_status": approval.status,
+                "material_params": dict(approval.material_params or {}),
+                "rendered_approval_summary": rendered_summary,
+                "execution_result": approval.execution_result,
+            },
         )
     else:
         approval.status = "FAILED"
@@ -639,7 +709,17 @@ def approve_and_execute(
             action=f"execute_approved:{approval.tool_id}",
             outcome="error",
             authorization_decision="allow",
-            metadata={"status": result.status, "error": result.error_message or result.denial_reason},
+            metadata={
+                "status": result.status,
+                "error": result.error_message or result.denial_reason,
+                "approved_tool_id": approval.tool_id,
+                "approved_params_hash": approval.params_hash,
+                "approver_user_id": str(identity.id),
+                "approval_status": approval.status,
+                "material_params": dict(approval.material_params or {}),
+                "rendered_approval_summary": rendered_summary,
+                "execution_result": approval.execution_result,
+            },
         )
 
     db.commit()

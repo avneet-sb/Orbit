@@ -158,3 +158,9 @@ def test_supply_chain_components_table_exists(db_engine: Engine) -> None:
         "updated_at",
     }
     assert required_cols.issubset(cols)
+
+
+def test_approvals_table_has_display_summary_column(db_engine: Engine) -> None:
+    inspector = inspect(db_engine)
+    cols = {col["name"] for col in inspector.get_columns("approvals")}
+    assert "display_summary" in cols

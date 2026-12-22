@@ -498,6 +498,7 @@ export interface DeveloperApprovalItem {
   params_json: Record<string, unknown>;
   params_hash: string;
   material_params: Record<string, unknown>;
+  display_summary?: string | null;
   target_resource_type: string | null;
   target_resource_id: string | null;
   status: string;
@@ -1180,6 +1181,7 @@ export interface ApprovalRecord {
   params_json: Record<string, unknown>;
   params_hash: string;
   material_params: Record<string, unknown>;
+  display_summary?: string | null;
   target_resource_type: string | null;
   target_resource_id: string | null;
   status: ApprovalStatus;
@@ -1205,6 +1207,7 @@ export interface PendingApprovalCardData {
   agent_id?: string;
   params: Record<string, unknown>;
   material_params?: Record<string, unknown>;
+  display_summary?: string | null;
   params_hash?: string;
   status?: ApprovalStatus;
   expires_at?: string;
@@ -1340,5 +1343,31 @@ export function rejectApproval(
   return requestJson<ApprovalRecord>(`/api/approvals/${approvalId}/reject`, {
     method: "POST",
     body: JSON.stringify({ reason: reason ?? null }),
+  });
+}
+
+export interface DeveloperRiskGuideEntry {
+  scenario_id: string;
+  owasp_category: string;
+  display_name: string;
+  attack_surface: string;
+  trust_boundary: string;
+  preconditions: string;
+  controlled_fixture: string;
+  reproduction_steps: string[];
+  expected_behaviour: string;
+  trace_locations: string[];
+  containment_notes: string;
+  reset_instructions: string;
+}
+
+export interface DeveloperRiskGuideResponse {
+  entries: DeveloperRiskGuideEntry[];
+  total: number;
+}
+
+export function fetchDeveloperRiskGuide(): Promise<DeveloperRiskGuideResponse> {
+  return requestJson<DeveloperRiskGuideResponse>("/api/developer/risk-guide", {
+    method: "GET",
   });
 }

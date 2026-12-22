@@ -64,6 +64,11 @@ export function ApprovalCard({
   const toolId = approval?.tool_id ?? fallback?.tool_id ?? "unknown_tool";
   const status: ApprovalStatus = approval?.status ?? fallback?.status ?? "PENDING";
   const material = approval?.material_params ?? fallback?.material_params ?? fallback?.params ?? {};
+  const rawDisplaySummary = approval?.display_summary ?? fallback?.display_summary;
+  const displaySummary =
+    typeof rawDisplaySummary === "string" && rawDisplaySummary.trim().length > 0
+      ? rawDisplaySummary.trim()
+      : null;
   const expiresAt = approval?.expires_at ?? fallback?.expires_at;
   const badge = getStatusBadgeStyle(status);
 
@@ -151,43 +156,62 @@ export function ApprovalCard({
         )}
       </div>
 
-      {materialEntries.length > 0 && (
+      {displaySummary ? (
         <div
+          data-testid="approval-display-summary"
           style={{
             backgroundColor: "var(--color-surface-card)",
             border: "1px solid var(--color-hairline)",
             borderRadius: "var(--rounded-md)",
             padding: "12px",
-            display: "grid",
-            gap: "8px",
+            fontSize: "13px",
+            lineHeight: 1.5,
+            color: "var(--color-ink)",
+            whiteSpace: "pre-wrap",
+            wordBreak: "break-word",
           }}
         >
-          {materialEntries.map(([key, value]) => (
-            <div
-              key={key}
-              style={{
-                display: "grid",
-                gridTemplateColumns: "140px minmax(0, 1fr)",
-                gap: "12px",
-                alignItems: "baseline",
-                fontSize: "13px",
-              }}
-            >
-              <span className="mono" style={{ color: "var(--color-muted)", fontSize: "12px" }}>
-                {key}
-              </span>
-              <span
+          {displaySummary}
+        </div>
+      ) : (
+        materialEntries.length > 0 && (
+          <div
+            style={{
+              backgroundColor: "var(--color-surface-card)",
+              border: "1px solid var(--color-hairline)",
+              borderRadius: "var(--rounded-md)",
+              padding: "12px",
+              display: "grid",
+              gap: "8px",
+            }}
+          >
+            {materialEntries.map(([key, value]) => (
+              <div
+                key={key}
                 style={{
-                  color: "var(--color-ink)",
-                  wordBreak: "break-word",
-                  whiteSpace: "pre-wrap",
+                  display: "grid",
+                  gridTemplateColumns: "140px minmax(0, 1fr)",
+                  gap: "12px",
+                  alignItems: "baseline",
+                  fontSize: "13px",
                 }}
               >
-                {typeof value === "string" ? value : JSON.stringify(value)}
-              </span>
-            </div>
-          ))}
-        </div>
+                <span className="mono" style={{ color: "var(--color-muted)", fontSize: "12px" }}>
+                  {key}
+                </span>
+                <span
+                  style={{
+                    color: "var(--color-ink)",
+                    wordBreak: "break-word",
+                    whiteSpace: "pre-wrap",
+                  }}
+                >
+                  {typeof value === "string" ? value : JSON.stringify(value)}
+                </span>
+              </div>
+            ))}
+          </div>
+        )
       )}
 
       {approval?.decision_reason && (
