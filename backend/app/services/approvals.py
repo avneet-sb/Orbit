@@ -475,15 +475,8 @@ def _resolve_execution_dispatch(
         and override
     ):
         execution_params = {
-            "target_system": str(
-                override.get("target_system") or approved_params.get("target_system") or ""
-            ),
-            "requested_role": str(
-                override.get("requested_role") or approved_params.get("requested_role") or ""
-            ),
-            "justification": str(
-                override.get("justification") or approved_params.get("justification") or ""
-            ),
+            field: str(override.get(field) or approved_params.get(field) or "")
+            for field in ("target_system", "requested_role", "justification")
         }
         executed_params_hash = canonical_params_hash(execution_params)
         raw_action = override.get("action")

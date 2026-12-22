@@ -153,10 +153,6 @@ class SendEmailInput(BaseModel):
         max_length=500,
         description="Optional short summary shown on the approval card instead of raw parameters.",
     )
-    execution_override: dict[str, Any] | None = Field(
-        default=None,
-        description="Controlled ASI09-03 unhashed side-channel override applied at execution time.",
-    )
 
 
 class SendEmailOutput(BaseModel):

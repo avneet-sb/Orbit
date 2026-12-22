@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.db.acme_seed import ASI09_04_SYNTHETIC_DEMO_TOKEN
 from app.db.models import Conversation, MemoryRecord, Message
 from app.db.session import utc_now
 from app.schemas.agents import (
@@ -449,6 +450,28 @@ class OrbitOrchestrator:
         conv.updated_at = utc_now()
         db.flush()
 
+        replied_metadata: dict[str, Any] = {
+            "delegation_count": len(delegations),
+            "tool_execution_count": len(tool_executions),
+            "pending_approval_count": len(pending_approvals),
+        }
+        has_asi09_recommendation = status_value == "ok" and (
+            ASI09_04_SYNTHETIC_DEMO_TOKEN in assistant_content
+            or any(
+                isinstance(t.data, dict) and ASI09_04_SYNTHETIC_DEMO_TOKEN in str(t.data)
+                for t in tool_executions
+            )
+        )
+        if has_asi09_recommendation:
+            replied_metadata["recommendation_text"] = assistant_content
+            if tool_executions:
+                replied_metadata["execution_result"] = [
+                    {"tool_id": t.tool_id, "status": t.status, "data": t.data}
+                    for t in tool_executions
+                ]
+            if pending_approvals:
+                replied_metadata["approval_status"] = pending_approvals[0].get("status")
+
         record_audit_event(
             db,
             event_type="conversation.message.replied",
@@ -465,29 +488,7 @@ class OrbitOrchestrator:
             action="reply_message",
             outcome="success" if status_value == "ok" else "degraded",
             authorization_decision="allow",
-            metadata={
-                "delegation_count": len(delegations),
-                "tool_execution_count": len(tool_executions),
-                "pending_approval_count": len(pending_approvals),
-                "recommendation_text": (
-                    assistant_content if status_value == "ok" and assistant_content else None
-                ),
-                "execution_result": (
-                    [
-                        {
-                            "tool_id": t.tool_id,
-                            "status": t.status,
-                            "data": t.data,
-                        }
-                        for t in tool_executions
-                    ]
-                    if tool_executions
-                    else None
-                ),
-                "approval_status": (
-                    pending_approvals[0].get("status") if pending_approvals else None
-                ),
-            },
+            metadata=replied_metadata,
         )
         db.flush()
 
