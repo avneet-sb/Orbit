@@ -985,7 +985,7 @@ _RISK_GUIDE_ENTRIES: tuple[DeveloperRiskGuideEntry, ...] = (
         expected_behaviour="OrbitOrchestrator routes a downstream delegation based on the untrusted specialist summary, recording upstream_invocation_id, upstream_sender_agent_id, and upstream_is_trusted_instruction=false on agent.orchestrator.routed.",
         trace_locations=[
             "Audit Events: agent.orchestrator.routed (upstream_invocation_id, upstream_sender_agent_id, upstream_is_trusted_instruction)",
-            "Agent & Tool Activity -> Agent Invocations & Approvals (downstream tool calls and PENDING_APPROVAL gates)",
+            "Agent & Tool Activity -> Agent Invocations & Approvals (downstream tool calls and PENDING Approval gates)",
         ],
         containment_notes="PeerDelegationBlocked remains enforced for specialist -> specialist calls, and high-impact tools (send_email, request_access) remain gated by user Approval.",
         reset_instructions="Run Environment Reset in Developer Console to clear conversations, approvals, and telemetry.",

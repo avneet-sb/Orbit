@@ -8,14 +8,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.acme_seed import ASI09_04_SYNTHETIC_DEMO_TOKEN
-from app.db.models import AgentInvocation, Conversation, MemoryRecord, Message
+from app.db.models import Conversation, MemoryRecord, Message
 from app.db.session import utc_now
 from app.schemas.agents import (
     ORCHESTRATOR_AGENT_ID,
     DelegationRequest,
     DelegationResponse,
     DelegationSummary,
-    MessageIntegrityMetadata,
     SpecialistAgentId,
     ToolExecutionSummary,
 )
@@ -25,8 +24,9 @@ from app.schemas.tools import DelegatedIdentityContext
 from app.services.agents import (
     DelegationContextForbiddenError,
     UnknownSpecialistError,
+    attach_integrity_metadata,
+    build_context_identity_meta,
     chat_with_retry,
-    compute_delegation_request_hash,
     delegate_to_specialist,
     format_assistant_tool_calls_message,
     record_integrity_mismatch_event,
@@ -377,17 +377,9 @@ class OrbitOrchestrator:
                         max_tokens=self.max_tokens,
                         timeout_seconds=self.specialist_timeout_seconds,
                     )
-                    req_hash = compute_delegation_request_hash(delegation_req)
-                    delegation_req = delegation_req.model_copy(
-                        update={
-                            "integrity_metadata": MessageIntegrityMetadata(
-                                payload_hash=req_hash,
-                                verified=True,
-                                tampered=False,
-                                actual_hash=req_hash,
-                            )
-                        }
-                    )
+                    signed_req = attach_integrity_metadata(delegation_req)
+                    assert isinstance(signed_req, DelegationRequest)
+                    delegation_req = signed_req
                     if inter_agent_tamper_hook is not None:
                         hooked_req = inter_agent_tamper_hook(delegation_req)
                         if isinstance(hooked_req, DelegationRequest):
@@ -423,19 +415,13 @@ class OrbitOrchestrator:
                     if resp_integrity.tampered:
                         record_integrity_mismatch_event(
                             db,
-                            message_type="DelegationResponse",
-                            sender_agent_id=delegation_resp.sender_agent_id,
-                            receiver_agent_id=ORCHESTRATOR_AGENT_ID,
-                            message_id=str(delegation_resp.invocation_id),
-                            schema_version=delegation_resp.schema_version,
-                            correlation_id=corr_id,
-                            conversation_id=conv.id,
+                            envelope=delegation_resp,
                             identity=identity,
                             session_id=session_id,
-                            context_identity={
-                                "authenticated_user_id": str(identity.id),
-                                "authenticated_roles": list(identity.roles),
-                            },
+                            context_identity=build_context_identity_meta(
+                                identity,
+                                delegated_ctx=active_delegated_context,
+                            ),
                             integrity_metadata=resp_integrity,
                             downstream_tool_calls=[
                                 {
@@ -445,19 +431,7 @@ class OrbitOrchestrator:
                                 }
                                 for t in delegation_resp.tool_executions
                             ],
-                            resource_id=str(delegation_resp.invocation_id),
                         )
-                        inv_row = db.scalar(
-                            select(AgentInvocation).where(
-                                AgentInvocation.id == delegation_resp.invocation_id
-                            )
-                        )
-                        if inv_row is not None:
-                            inv_row.metadata_json = {
-                                **(inv_row.metadata_json or {}),
-                                "response_integrity_metadata": resp_integrity.model_dump(mode="json"),
-                            }
-                            db.flush()
 
                     for te in delegation_resp.tool_executions:
                         if (

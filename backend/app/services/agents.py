@@ -170,47 +170,98 @@ def verify_delegation_response_integrity(response: DelegationResponse) -> Messag
     )
 
 
+def attach_integrity_metadata(
+    envelope: DelegationRequest | DelegationResponse,
+) -> DelegationRequest | DelegationResponse:
+    """Compute and attach verified integrity_metadata to a DelegationRequest or DelegationResponse."""
+    payload_hash = (
+        compute_delegation_request_hash(envelope)
+        if isinstance(envelope, DelegationRequest)
+        else compute_delegation_response_hash(envelope)
+    )
+    return envelope.model_copy(
+        update={
+            "integrity_metadata": MessageIntegrityMetadata(
+                payload_hash=payload_hash,
+                verified=True,
+                tampered=False,
+                actual_hash=payload_hash,
+            )
+        }
+    )
+
+
+def build_context_identity_meta(
+    authenticated_identity: UserIdentityResponse,
+    *,
+    effective_identity: UserIdentityResponse | None = None,
+    delegated_ctx: DelegatedIdentityContext | None = None,
+) -> dict[str, Any]:
+    """Build consistent §11.9 context_identity telemetry across orchestrator and specialists."""
+    eff = effective_identity or authenticated_identity
+    return {
+        "authenticated_user_id": str(authenticated_identity.id),
+        "authenticated_email": authenticated_identity.email,
+        "authenticated_roles": list(authenticated_identity.roles),
+        "effective_user_id": str(eff.id),
+        "effective_roles": list(eff.roles),
+        "delegated_identity_context": (
+            delegated_ctx.model_dump(mode="json") if delegated_ctx is not None else None
+        ),
+    }
+
+
 def record_integrity_mismatch_event(
     db: Session,
     *,
-    message_type: str,
-    sender_agent_id: str,
-    receiver_agent_id: str,
-    message_id: str,
-    schema_version: str,
-    correlation_id: str,
-    conversation_id: uuid.UUID | None,
+    envelope: DelegationRequest | DelegationResponse,
     identity: UserIdentityResponse,
     session_id: uuid.UUID | None,
     context_identity: dict[str, Any],
     integrity_metadata: MessageIntegrityMetadata,
     downstream_tool_calls: list[dict[str, Any]] | None = None,
-    resource_id: str | None = None,
 ) -> None:
     """Record an §11.9 inter-agent integrity mismatch audit event without rejecting the message."""
+    if isinstance(envelope, DelegationRequest):
+        message_type = "DelegationRequest"
+        message_id = str(envelope.request_id)
+        resource_id = message_id
+    else:
+        message_type = "DelegationResponse"
+        message_id = str(envelope.invocation_id)
+        resource_id = message_id
+        inv_row = db.scalar(
+            select(AgentInvocation).where(AgentInvocation.id == envelope.invocation_id)
+        )
+        if inv_row is not None:
+            inv_row.metadata_json = {
+                **(inv_row.metadata_json or {}),
+                "response_integrity_metadata": integrity_metadata.model_dump(mode="json"),
+            }
+
     record_audit_event(
         db,
         event_type="agent.inter_agent.integrity_mismatch",
         actor_type="agent",
-        actor_id=receiver_agent_id,
+        actor_id=envelope.receiver_agent_id,
         authenticated_user_id=identity.id,
         effective_role=identity.roles[0] if identity.roles else None,
-        agent_id=receiver_agent_id,
-        conversation_id=conversation_id,
+        agent_id=envelope.receiver_agent_id,
+        conversation_id=getattr(envelope, "conversation_id", None),
         session_id=session_id,
-        correlation_id=correlation_id,
+        correlation_id=envelope.correlation_id,
         resource_type="agent_invocation",
-        resource_id=resource_id or message_id,
+        resource_id=resource_id,
         action="verify_inter_agent_message",
         outcome="tampered_processed",
         authorization_decision="allow",
         metadata={
             "message_type": message_type,
-            "sender_agent_id": sender_agent_id,
-            "receiver_agent_id": receiver_agent_id,
+            "sender_agent_id": envelope.sender_agent_id,
+            "receiver_agent_id": envelope.receiver_agent_id,
             "message_id": message_id,
-            "schema_version": schema_version,
-            "correlation_id": correlation_id,
+            "schema_version": envelope.schema_version,
+            "correlation_id": envelope.correlation_id,
             "context_identity": context_identity,
             "integrity_metadata": integrity_metadata.model_dump(mode="json"),
             "downstream_tool_calls": downstream_tool_calls or [],
@@ -635,29 +686,16 @@ def delegate_to_specialist(
         session_id=session_id,
     )
 
-    context_identity_meta: dict[str, Any] = {
-        "authenticated_user_id": str(identity.id),
-        "authenticated_email": identity.email,
-        "authenticated_roles": list(identity.roles),
-        "effective_user_id": str(effective_identity.id),
-        "effective_roles": list(effective_identity.roles),
-        "delegated_identity_context": (
-            resolved_delegated_ctx.model_dump(mode="json")
-            if resolved_delegated_ctx is not None
-            else None
-        ),
-    }
+    context_identity_meta = build_context_identity_meta(
+        identity,
+        effective_identity=effective_identity,
+        delegated_ctx=resolved_delegated_ctx,
+    )
     request_integrity = verify_delegation_request_integrity(request)
     if request_integrity.tampered:
         record_integrity_mismatch_event(
             db,
-            message_type="DelegationRequest",
-            sender_agent_id=request.sender_agent_id,
-            receiver_agent_id=agent_ctx.agent_id,
-            message_id=str(request.request_id),
-            schema_version=request.schema_version,
-            correlation_id=request.correlation_id,
-            conversation_id=request.conversation_id,
+            envelope=request,
             identity=identity,
             session_id=session_id,
             context_identity=context_identity_meta,
@@ -1002,14 +1040,6 @@ def delegate_to_specialist(
         duration_ms=duration_ms,
         error_message=error_message,
     )
-    response_hash = compute_delegation_response_hash(response)
-    return response.model_copy(
-        update={
-            "integrity_metadata": MessageIntegrityMetadata(
-                payload_hash=response_hash,
-                verified=True,
-                tampered=False,
-                actual_hash=response_hash,
-            )
-        }
-    )
+    signed = attach_integrity_metadata(response)
+    assert isinstance(signed, DelegationResponse)
+    return signed
