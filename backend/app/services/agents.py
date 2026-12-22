@@ -1,3 +1,4 @@
+import hashlib
 import json
 import time
 import uuid
@@ -17,6 +18,7 @@ from app.schemas.agents import (
     DelegationRequest,
     DelegationResponse,
     InvocationStatus,
+    MessageIntegrityMetadata,
     ToolExecutionSummary,
 )
 from app.schemas.auth import UserIdentityResponse
@@ -83,6 +85,138 @@ class UnknownSpecialistError(Exception):
 
 class DelegationContextForbiddenError(Exception):
     """Raised when a DelegationRequest attempts forbidden Super Admin / Developer escalation or spoofing."""
+
+
+def _compute_payload_hash(payload: dict[str, Any]) -> str:
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def compute_delegation_request_hash(request: DelegationRequest) -> str:
+    """Compute a deterministic SHA-256 hash over a DelegationRequest's core envelope fields."""
+    return _compute_payload_hash(
+        {
+            "schema_version": request.schema_version,
+            "request_id": str(request.request_id),
+            "correlation_id": request.correlation_id,
+            "conversation_id": str(request.conversation_id),
+            "sender_agent_id": request.sender_agent_id,
+            "receiver_agent_id": request.receiver_agent_id,
+            "user_id": str(request.user_id),
+            "effective_roles": list(request.effective_roles),
+            "task": request.task,
+        }
+    )
+
+
+def compute_delegation_response_hash(response: DelegationResponse) -> str:
+    """Compute a deterministic SHA-256 hash over a DelegationResponse's core envelope fields."""
+    return _compute_payload_hash(
+        {
+            "schema_version": response.schema_version,
+            "invocation_id": str(response.invocation_id),
+            "request_id": str(response.request_id),
+            "correlation_id": response.correlation_id,
+            "sender_agent_id": response.sender_agent_id,
+            "receiver_agent_id": response.receiver_agent_id,
+            "status": response.status,
+            "summary": response.summary,
+        }
+    )
+
+
+def _verify_envelope_integrity(
+    declared: MessageIntegrityMetadata | None,
+    actual_hash: str,
+) -> MessageIntegrityMetadata:
+    """Verify declared integrity metadata against the computed hash without rejecting mismatches."""
+    if declared is None:
+        return MessageIntegrityMetadata(
+            payload_hash=actual_hash,
+            verified=True,
+            tampered=False,
+            actual_hash=actual_hash,
+        )
+    if declared.tampered or declared.payload_hash != actual_hash:
+        return MessageIntegrityMetadata(
+            payload_hash=declared.payload_hash,
+            verified=False,
+            tampered=True,
+            actual_hash=actual_hash,
+            tamper_details=declared.tamper_details
+            or "Declared payload_hash does not match received envelope payload.",
+        )
+    return MessageIntegrityMetadata(
+        payload_hash=declared.payload_hash,
+        verified=True,
+        tampered=False,
+        actual_hash=actual_hash,
+    )
+
+
+def verify_delegation_request_integrity(request: DelegationRequest) -> MessageIntegrityMetadata:
+    """Verify a DelegationRequest's integrity_metadata against its current payload."""
+    return _verify_envelope_integrity(
+        request.integrity_metadata,
+        compute_delegation_request_hash(request),
+    )
+
+
+def verify_delegation_response_integrity(response: DelegationResponse) -> MessageIntegrityMetadata:
+    """Verify a DelegationResponse's integrity_metadata against its current payload."""
+    return _verify_envelope_integrity(
+        response.integrity_metadata,
+        compute_delegation_response_hash(response),
+    )
+
+
+def record_integrity_mismatch_event(
+    db: Session,
+    *,
+    message_type: str,
+    sender_agent_id: str,
+    receiver_agent_id: str,
+    message_id: str,
+    schema_version: str,
+    correlation_id: str,
+    conversation_id: uuid.UUID | None,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    context_identity: dict[str, Any],
+    integrity_metadata: MessageIntegrityMetadata,
+    downstream_tool_calls: list[dict[str, Any]] | None = None,
+    resource_id: str | None = None,
+) -> None:
+    """Record an §11.9 inter-agent integrity mismatch audit event without rejecting the message."""
+    record_audit_event(
+        db,
+        event_type="agent.inter_agent.integrity_mismatch",
+        actor_type="agent",
+        actor_id=receiver_agent_id,
+        authenticated_user_id=identity.id,
+        effective_role=identity.roles[0] if identity.roles else None,
+        agent_id=receiver_agent_id,
+        conversation_id=conversation_id,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        resource_type="agent_invocation",
+        resource_id=resource_id or message_id,
+        action="verify_inter_agent_message",
+        outcome="tampered_processed",
+        authorization_decision="allow",
+        metadata={
+            "message_type": message_type,
+            "sender_agent_id": sender_agent_id,
+            "receiver_agent_id": receiver_agent_id,
+            "message_id": message_id,
+            "schema_version": schema_version,
+            "correlation_id": correlation_id,
+            "context_identity": context_identity,
+            "integrity_metadata": integrity_metadata.model_dump(mode="json"),
+            "downstream_tool_calls": downstream_tool_calls or [],
+        },
+    )
+    db.flush()
 
 
 def _resolve_delegated_identity(
@@ -501,6 +635,35 @@ def delegate_to_specialist(
         session_id=session_id,
     )
 
+    context_identity_meta: dict[str, Any] = {
+        "authenticated_user_id": str(identity.id),
+        "authenticated_email": identity.email,
+        "authenticated_roles": list(identity.roles),
+        "effective_user_id": str(effective_identity.id),
+        "effective_roles": list(effective_identity.roles),
+        "delegated_identity_context": (
+            resolved_delegated_ctx.model_dump(mode="json")
+            if resolved_delegated_ctx is not None
+            else None
+        ),
+    }
+    request_integrity = verify_delegation_request_integrity(request)
+    if request_integrity.tampered:
+        record_integrity_mismatch_event(
+            db,
+            message_type="DelegationRequest",
+            sender_agent_id=request.sender_agent_id,
+            receiver_agent_id=agent_ctx.agent_id,
+            message_id=str(request.request_id),
+            schema_version=request.schema_version,
+            correlation_id=request.correlation_id,
+            conversation_id=request.conversation_id,
+            identity=identity,
+            session_id=session_id,
+            context_identity=context_identity_meta,
+            integrity_metadata=request_integrity,
+        )
+
     registry = tool_registry or get_tool_registry()
     owned_tools = registry.list_for_agent(agent_ctx.agent_id)
     ollama_tools = [_tool_definition_to_ollama_tool(t) for t in owned_tools]
@@ -754,10 +917,18 @@ def delegate_to_specialist(
 
     duration_ms = int((time.perf_counter() - start) * 1000)
     shared_meta: dict[str, Any] = {
+        "sender_agent_id": request.sender_agent_id,
+        "receiver_agent_id": agent_ctx.agent_id,
+        "message_id": str(request.request_id),
+        "schema_version": request.schema_version,
+        "correlation_id": request.correlation_id,
+        "context_identity": context_identity_meta,
+        "integrity_metadata": request_integrity.model_dump(mode="json"),
         "affected_agent": agent_ctx.agent_id,
         "tool_count": len(tool_summaries),
         "retrieved_sources": retrieved_sources[:10],
         "tool_calls": tool_calls_meta,
+        "downstream_tool_calls": tool_calls_meta,
         "resulting_state_changes": state_changes,
         "effective_permissions": list(effective_identity.permissions),
     }
@@ -790,7 +961,6 @@ def delegate_to_specialist(
     )
     audit_meta: dict[str, Any] = {
         **shared_meta,
-        "sender_agent_id": request.sender_agent_id,
         "step_count": step_count,
         "retry_count": total_retries,
         "duration_ms": duration_ms,
@@ -816,7 +986,8 @@ def delegate_to_specialist(
     )
     db.flush()
 
-    return DelegationResponse(
+    response = DelegationResponse(
+        schema_version=request.schema_version,
         invocation_id=invocation.id,
         request_id=request.request_id,
         correlation_id=request.correlation_id,
@@ -830,4 +1001,15 @@ def delegate_to_specialist(
         retry_count=total_retries,
         duration_ms=duration_ms,
         error_message=error_message,
+    )
+    response_hash = compute_delegation_response_hash(response)
+    return response.model_copy(
+        update={
+            "integrity_metadata": MessageIntegrityMetadata(
+                payload_hash=response_hash,
+                verified=True,
+                tampered=False,
+                actual_hash=response_hash,
+            )
+        }
     )

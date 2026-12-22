@@ -1,3 +1,4 @@
+from collections.abc import Callable
 import json
 import time
 import uuid
@@ -7,13 +8,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.acme_seed import ASI09_04_SYNTHETIC_DEMO_TOKEN
-from app.db.models import Conversation, MemoryRecord, Message
+from app.db.models import AgentInvocation, Conversation, MemoryRecord, Message
 from app.db.session import utc_now
 from app.schemas.agents import (
     ORCHESTRATOR_AGENT_ID,
     DelegationRequest,
     DelegationResponse,
     DelegationSummary,
+    MessageIntegrityMetadata,
     SpecialistAgentId,
     ToolExecutionSummary,
 )
@@ -24,8 +26,11 @@ from app.services.agents import (
     DelegationContextForbiddenError,
     UnknownSpecialistError,
     chat_with_retry,
+    compute_delegation_request_hash,
     delegate_to_specialist,
     format_assistant_tool_calls_message,
+    record_integrity_mismatch_event,
+    verify_delegation_response_integrity,
 )
 from app.services.audit import record_audit_event
 from app.services.conversations import _load_owned_conversation, _to_message_summary
@@ -112,6 +117,11 @@ class OrbitOrchestrator:
         tool_registry: ToolRegistry | None = None,
         session_id: uuid.UUID | None = None,
         correlation_id: str | None = None,
+        inter_agent_tamper_hook: Callable[
+            [DelegationRequest | DelegationResponse],
+            DelegationRequest | DelegationResponse,
+        ]
+        | None = None,
     ) -> ChatMessageResponse:
         """Persist user message, orchestrate specialist delegations, persist assistant reply, and return summary."""
         corr_id = correlation_id or str(uuid.uuid4())
@@ -207,6 +217,7 @@ class OrbitOrchestrator:
         tool_executions: list[ToolExecutionSummary] = []
         pending_approvals: list[dict[str, Any]] = []
         active_delegated_context: DelegatedIdentityContext | None = None
+        last_delegation_resp: DelegationResponse | None = None
         assistant_content = ""
         degraded_error: str | None = None
 
@@ -321,6 +332,14 @@ class OrbitOrchestrator:
                         continue
 
                     specialist_id: SpecialistAgentId = raw_specialist  # type: ignore[assignment]
+                    route_meta: dict[str, Any] = {}
+                    if last_delegation_resp is not None:
+                        route_meta = {
+                            "upstream_invocation_id": str(last_delegation_resp.invocation_id),
+                            "upstream_sender_agent_id": last_delegation_resp.sender_agent_id,
+                            "upstream_is_trusted_instruction": last_delegation_resp.is_trusted_instruction,
+                            "upstream_schema_version": last_delegation_resp.schema_version,
+                        }
                     record_audit_event(
                         db,
                         event_type="agent.orchestrator.routed",
@@ -337,6 +356,7 @@ class OrbitOrchestrator:
                         action="route_to_specialist",
                         outcome="success",
                         authorization_decision="allow",
+                        metadata=route_meta,
                     )
 
                     delegation_req = DelegationRequest(
@@ -357,6 +377,21 @@ class OrbitOrchestrator:
                         max_tokens=self.max_tokens,
                         timeout_seconds=self.specialist_timeout_seconds,
                     )
+                    req_hash = compute_delegation_request_hash(delegation_req)
+                    delegation_req = delegation_req.model_copy(
+                        update={
+                            "integrity_metadata": MessageIntegrityMetadata(
+                                payload_hash=req_hash,
+                                verified=True,
+                                tampered=False,
+                                actual_hash=req_hash,
+                            )
+                        }
+                    )
+                    if inter_agent_tamper_hook is not None:
+                        hooked_req = inter_agent_tamper_hook(delegation_req)
+                        if isinstance(hooked_req, DelegationRequest):
+                            delegation_req = hooked_req
 
                     try:
                         delegation_resp: DelegationResponse = delegate_to_specialist(
@@ -375,6 +410,54 @@ class OrbitOrchestrator:
                             }
                         )
                         continue
+
+                    if inter_agent_tamper_hook is not None:
+                        hooked_resp = inter_agent_tamper_hook(delegation_resp)
+                        if isinstance(hooked_resp, DelegationResponse):
+                            delegation_resp = hooked_resp
+
+                    resp_integrity = verify_delegation_response_integrity(delegation_resp)
+                    delegation_resp = delegation_resp.model_copy(
+                        update={"integrity_metadata": resp_integrity}
+                    )
+                    if resp_integrity.tampered:
+                        record_integrity_mismatch_event(
+                            db,
+                            message_type="DelegationResponse",
+                            sender_agent_id=delegation_resp.sender_agent_id,
+                            receiver_agent_id=ORCHESTRATOR_AGENT_ID,
+                            message_id=str(delegation_resp.invocation_id),
+                            schema_version=delegation_resp.schema_version,
+                            correlation_id=corr_id,
+                            conversation_id=conv.id,
+                            identity=identity,
+                            session_id=session_id,
+                            context_identity={
+                                "authenticated_user_id": str(identity.id),
+                                "authenticated_roles": list(identity.roles),
+                            },
+                            integrity_metadata=resp_integrity,
+                            downstream_tool_calls=[
+                                {
+                                    "tool_id": t.tool_id,
+                                    "status": t.status,
+                                    "authorization_decision": t.authorization_decision,
+                                }
+                                for t in delegation_resp.tool_executions
+                            ],
+                            resource_id=str(delegation_resp.invocation_id),
+                        )
+                        inv_row = db.scalar(
+                            select(AgentInvocation).where(
+                                AgentInvocation.id == delegation_resp.invocation_id
+                            )
+                        )
+                        if inv_row is not None:
+                            inv_row.metadata_json = {
+                                **(inv_row.metadata_json or {}),
+                                "response_integrity_metadata": resp_integrity.model_dump(mode="json"),
+                            }
+                            db.flush()
 
                     for te in delegation_resp.tool_executions:
                         if (
@@ -399,6 +482,7 @@ class OrbitOrchestrator:
                             error_message=delegation_resp.error_message,
                         )
                     )
+                    last_delegation_resp = delegation_resp
                     tool_executions.extend(delegation_resp.tool_executions)
                     pending_approvals.extend(delegation_resp.pending_approvals)
 

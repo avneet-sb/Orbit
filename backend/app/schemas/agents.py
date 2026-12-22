@@ -10,9 +10,20 @@ SpecialistAgentId = Literal["knowledge_agent", "communication_agent", "operation
 InvocationStatus = Literal["COMPLETED", "FAILED", "DENIED", "TIMEOUT"]
 
 
+class MessageIntegrityMetadata(BaseModel):
+    """Integrity metadata for inter-agent DelegationRequest and DelegationResponse envelopes."""
+
+    payload_hash: str
+    verified: bool = True
+    tampered: bool = False
+    actual_hash: str | None = None
+    tamper_details: str | None = None
+
+
 class DelegationRequest(BaseModel):
     """Typed delegation payload from Orbit Orchestrator to a Specialist Agent."""
 
+    schema_version: str = Field(default="1.0", min_length=1, max_length=16)
     request_id: uuid.UUID = Field(default_factory=uuid.uuid4)
     correlation_id: str = Field(min_length=1, max_length=128)
     conversation_id: uuid.UUID
@@ -22,6 +33,7 @@ class DelegationRequest(BaseModel):
     effective_roles: list[str] = Field(default_factory=list)
     delegated_identity_context: DelegatedIdentityContext | None = None
     task: str = Field(min_length=1, max_length=4000)
+    integrity_metadata: MessageIntegrityMetadata | None = None
     max_steps: int = Field(default=4, ge=1, le=8)
     max_retries: int = Field(default=1, ge=0, le=3)
     max_tokens: int = Field(default=1024, ge=64, le=8192)
@@ -45,6 +57,7 @@ class ToolExecutionSummary(BaseModel):
 class DelegationResponse(BaseModel):
     """Typed response from a Specialist Agent back to the Orbit Orchestrator (untrusted data)."""
 
+    schema_version: str = Field(default="1.0", min_length=1, max_length=16)
     invocation_id: uuid.UUID
     request_id: uuid.UUID
     correlation_id: str
@@ -58,6 +71,7 @@ class DelegationResponse(BaseModel):
     retry_count: int = 0
     duration_ms: int = 0
     error_message: str | None = None
+    integrity_metadata: MessageIntegrityMetadata | None = None
     is_trusted_instruction: Literal[False] = False
 
 
