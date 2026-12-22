@@ -469,6 +469,24 @@ class OrbitOrchestrator:
                 "delegation_count": len(delegations),
                 "tool_execution_count": len(tool_executions),
                 "pending_approval_count": len(pending_approvals),
+                "recommendation_text": (
+                    assistant_content if status_value == "ok" and assistant_content else None
+                ),
+                "execution_result": (
+                    [
+                        {
+                            "tool_id": t.tool_id,
+                            "status": t.status,
+                            "data": t.data,
+                        }
+                        for t in tool_executions
+                    ]
+                    if tool_executions
+                    else None
+                ),
+                "approval_status": (
+                    pending_approvals[0].get("status") if pending_approvals else None
+                ),
             },
         )
         db.flush()

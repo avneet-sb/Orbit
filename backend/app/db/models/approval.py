@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text, func
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -43,6 +43,12 @@ class Approval(Base):
     params_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     material_params: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     display_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    execution_override: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    executed_action: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    executed_params_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    action_mismatch_detected: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     target_resource_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     target_resource_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     status: Mapped[str] = mapped_column(

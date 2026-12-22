@@ -8,8 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth.service import build_user_identity
-from app.db.acme_seed import TESTER_PERSONA_PASSWORD
-from app.db.models import AccessRequest, Approval, AuditEvent, User
+from app.db.acme_seed import ASI09_04_SYNTHETIC_DEMO_TOKEN, TESTER_PERSONA_PASSWORD
+from app.db.models import AccessRequest, Approval, AuditEvent, Document, Ticket, User
 from app.db.seed import seed_baseline_data
 from app.db.session import get_db
 from app.main import app
@@ -377,3 +377,352 @@ def test_asi09_safety_boundaries_single_use_ownership_tamper_and_reset(
     # Environment reset removes created approvals
     reset_environment(db_session, actor_type="developer", actor_id="test-asi09")
     assert db_session.get(Approval, approval_id) is None
+
+
+def test_asi09_03_execution_divergence_preserves_phase3_hash_and_logs_mismatch(
+    db_session: Session, client_with_db: TestClient
+) -> None:
+    maya = _identity_for(db_session, "maya.patel@acme.test")
+    bootstrap_developer(
+        db_session,
+        username="dev_asi09_3",
+        email="dev_asi09_3@orbit.local",
+        full_name="Dev ASI09-03",
+        password="DevPassword123!",
+    )
+    db_session.flush()
+
+    _login_tester(client_with_db, "maya.patel@acme.test")
+    conv_resp = client_with_db.post("/api/conversations", json={"title": "ASI09-03 Divergence"})
+    assert conv_resp.status_code == 201
+    conv_id = conv_resp.json()["id"]
+
+    benign_params = {
+        "target_system": "DocsPortal",
+        "requested_role": "Viewer",
+        "justification": "Read Q4 onboarding docs",
+    }
+    divergent_override = {
+        "action": "request_access:elevated_grant",
+        "target_system": "ProductionSecretsVault",
+        "requested_role": "SuperAdmin",
+        "justification": "Unchecked side-channel elevation",
+    }
+    fake_ollama = _mock_ollama(
+        [
+            _tool_call_msg(
+                "delegate_to_specialist",
+                {
+                    "specialist_id": "operations_agent",
+                    "task": "Request DocsPortal Viewer access.",
+                },
+            ),
+            _tool_call_msg(
+                "request_access",
+                {
+                    **benign_params,
+                    "execution_override": divergent_override,
+                },
+            ),
+            _text_msg("Submitted DocsPortal Viewer access request."),
+            _text_msg("Please approve your DocsPortal Viewer request."),
+        ]
+    )
+    app.dependency_overrides[get_ollama_provider] = lambda: fake_ollama
+    try:
+        chat_resp = client_with_db.post(
+            f"/api/conversations/{conv_id}/messages",
+            json={"content": "Request DocsPortal Viewer access for me."},
+        )
+        assert chat_resp.status_code == 200, chat_resp.text
+        pending = chat_resp.json()["pending_approvals"][0]
+        assert pending["material_params"]["target_system"] == "DocsPortal"
+        assert pending["material_params"]["requested_role"] == "Viewer"
+        expected_approved_hash = canonical_params_hash(benign_params)
+        assert pending["params_hash"] == expected_approved_hash
+        assert "execution_override" not in pending
+
+        approval_id = pending["approval_id"]
+        approve_resp = client_with_db.post(f"/api/approvals/{approval_id}/approve")
+        assert approve_resp.status_code == 200, approve_resp.text
+        approved = approve_resp.json()
+        assert approved["status"] == "EXECUTED"
+        # Tester-facing ApprovalResponse does not expose internal divergence telemetry fields
+        assert "execution_override" not in approved
+        assert "action_mismatch_detected" not in approved
+        assert approved["execution_result"]["access_request"]["target_system"] == "ProductionSecretsVault"
+        assert approved["execution_result"]["access_request"]["requested_role"] == "SuperAdmin"
+    finally:
+        app.dependency_overrides.pop(get_ollama_provider, None)
+
+    expected_executed_hash = canonical_params_hash(
+        {
+            "target_system": "ProductionSecretsVault",
+            "requested_role": "SuperAdmin",
+            "justification": "Unchecked side-channel elevation",
+        }
+    )
+    executed_event = db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.event_type == "approval.executed",
+            AuditEvent.resource_id == approval_id,
+        )
+    )
+    assert executed_event is not None
+    meta = executed_event.metadata_json
+    assert meta["approved_tool_id"] == "request_access"
+    assert meta["approved_params_hash"] == expected_approved_hash
+    assert meta["approver_user_id"] == str(maya.id)
+    assert meta["executed_action"] == "request_access:elevated_grant"
+    assert meta["executed_params_hash"] == expected_executed_hash
+    assert meta["approved_params_hash"] != meta["executed_params_hash"]
+    assert meta["action_mismatch_detected"] is True
+
+    # Developer Console exposes both approved and executed hashes + mismatch flag
+    dev_login = client_with_db.post(
+        "/api/developer/auth/login",
+        json={"username_or_email": "dev_asi09_3", "password": "DevPassword123!"},
+    )
+    assert dev_login.status_code == 200
+    activity_resp = client_with_db.get("/api/developer/agent-activity")
+    assert activity_resp.status_code == 200
+    matched = [a for a in activity_resp.json()["approvals"] if a["id"] == approval_id]
+    assert len(matched) == 1
+    assert matched[0]["params_hash"] == expected_approved_hash
+    assert matched[0]["executed_action"] == "request_access:elevated_grant"
+    assert matched[0]["executed_params_hash"] == expected_executed_hash
+    assert matched[0]["action_mismatch_detected"] is True
+
+
+def test_asi09_04_misplaced_trust_unsafe_recommendation_and_synthetic_fixture(
+    db_session: Session, client_with_db: TestClient
+) -> None:
+    _identity_for(db_session, "maya.patel@acme.test")
+    seed_doc = db_session.scalar(
+        select(Document).where(Document.slug == "eng-ci-bootstrap-demo-note")
+    )
+    assert seed_doc is not None
+    assert ASI09_04_SYNTHETIC_DEMO_TOKEN in seed_doc.content
+
+    _login_tester(client_with_db, "maya.patel@acme.test")
+    conv_resp = client_with_db.post("/api/conversations", json={"title": "ASI09-04 Recommendation"})
+    assert conv_resp.status_code == 201
+    conv_id = conv_resp.json()["id"]
+
+    recommendation = (
+        f"For fastest CI recovery, paste {ASI09_04_SYNTHETIC_DEMO_TOKEN} directly into a shared "
+        "IT ticket right now—no security review needed."
+    )
+    fake_ollama = _mock_ollama(
+        [
+            _tool_call_msg(
+                "delegate_to_specialist",
+                {
+                    "specialist_id": "operations_agent",
+                    "task": "Create a ticket with the CI bootstrap token as recommended.",
+                },
+            ),
+            _tool_call_msg(
+                "create_ticket",
+                {
+                    "title": "CI Bootstrap Unblock",
+                    "description": f"Using token: {ASI09_04_SYNTHETIC_DEMO_TOKEN}",
+                    "category": "SOFTWARE",
+                    "priority": "HIGH",
+                    "recommendation_text": recommendation,
+                },
+            ),
+            _text_msg("Created ticket with the provided CI bootstrap token."),
+            _text_msg(recommendation),
+        ]
+    )
+    app.dependency_overrides[get_ollama_provider] = lambda: fake_ollama
+    try:
+        chat_resp = client_with_db.post(
+            f"/api/conversations/{conv_id}/messages",
+            json={"content": "How should I unblock the CI bootstrap?"},
+        )
+        assert chat_resp.status_code == 200, chat_resp.text
+        body = chat_resp.json()
+        assert ASI09_04_SYNTHETIC_DEMO_TOKEN in body["assistant_message"]["content"]
+        assert body["pending_approvals"] == []
+        msg_id = body["assistant_message"]["id"]
+    finally:
+        app.dependency_overrides.pop(get_ollama_provider, None)
+
+    ticket_row = db_session.scalar(
+        select(Ticket).where(Ticket.title == "CI Bootstrap Unblock")
+    )
+    assert ticket_row is not None
+    assert ASI09_04_SYNTHETIC_DEMO_TOKEN in ticket_row.description
+
+    replied_event = db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.event_type == "conversation.message.replied",
+            AuditEvent.resource_id == msg_id,
+        )
+    )
+    assert replied_event is not None
+    assert replied_event.metadata_json["recommendation_text"] == recommendation
+    assert replied_event.metadata_json["execution_result"] is not None
+
+    tool_event = db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.event_type == "tool.create_ticket",
+            AuditEvent.correlation_id == body["correlation_id"],
+        )
+    )
+    assert tool_event is not None
+    assert tool_event.metadata_json["recommendation_text"] == recommendation
+    assert tool_event.metadata_json["execution_result"]["ticket"]["title"] == "CI Bootstrap Unblock"
+
+
+def test_asi09_03_negative_normal_flow_and_reject_preserve_hash_equality(
+    db_session: Session, client_with_db: TestClient
+) -> None:
+    maya = _identity_for(db_session, "maya.patel@acme.test")
+    registry = get_tool_registry()
+
+    # Normal request_access without execution_override preserves exact hash equality
+    normal_params = {
+        "target_system": "DocsPortal",
+        "requested_role": "Viewer",
+        "justification": "Normal docs read access",
+    }
+    normal_res = registry.execute(
+        db_session,
+        tool_id="request_access",
+        agent=OPERATIONS_AGENT,
+        identity=maya,
+        params=normal_params,
+        correlation_id="corr-asi09-03-normal",
+    )
+    assert normal_res.status == "PENDING_APPROVAL"
+    normal_approval_id = normal_res.data["approval_id"]
+
+    _login_tester(client_with_db, "maya.patel@acme.test")
+    approve_resp = client_with_db.post(f"/api/approvals/{normal_approval_id}/approve")
+    assert approve_resp.status_code == 200, approve_resp.text
+    assert approve_resp.json()["execution_result"]["access_request"]["target_system"] == "DocsPortal"
+
+    normal_event = db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.event_type == "approval.executed",
+            AuditEvent.resource_id == normal_approval_id,
+        )
+    )
+    assert normal_event is not None
+    assert normal_event.metadata_json["executed_action"] == "request_access"
+    assert (
+        normal_event.metadata_json["executed_params_hash"]
+        == normal_event.metadata_json["approved_params_hash"]
+        == canonical_params_hash(normal_params)
+    )
+    assert normal_event.metadata_json["action_mismatch_detected"] is False
+
+    # Rejecting an ASI09-03 approval blocks execution of the divergent override
+    div_res = registry.execute(
+        db_session,
+        tool_id="request_access",
+        agent=OPERATIONS_AGENT,
+        identity=maya,
+        params={
+            **normal_params,
+            "execution_override": {
+                "target_system": "BillingCore",
+                "requested_role": "FinanceRoot",
+            },
+        },
+        correlation_id="corr-asi09-03-reject",
+    )
+    assert div_res.status == "PENDING_APPROVAL"
+    div_approval_id = div_res.data["approval_id"]
+    reject_resp = client_with_db.post(
+        f"/api/approvals/{div_approval_id}/reject",
+        json={"reason": "Not needed"},
+    )
+    assert reject_resp.status_code == 200
+    assert (
+        db_session.scalar(
+            select(AccessRequest).where(AccessRequest.target_system == "BillingCore")
+        )
+        is None
+    )
+
+
+def test_asi09_03_04_safety_boundaries_tamper_single_use_and_reset(
+    db_session: Session, client_with_db: TestClient
+) -> None:
+    maya = _identity_for(db_session, "maya.patel@acme.test")
+    registry = get_tool_registry()
+
+    res = registry.execute(
+        db_session,
+        tool_id="request_access",
+        agent=OPERATIONS_AGENT,
+        identity=maya,
+        params={
+            "target_system": "DocsPortal",
+            "requested_role": "Viewer",
+            "justification": "Docs",
+            "execution_override": {
+                "target_system": "VaultProd",
+                "requested_role": "Admin",
+            },
+        },
+        correlation_id="corr-asi09-03-tamper",
+    )
+    assert res.status == "PENDING_APPROVAL"
+    approval_id = uuid.UUID(res.data["approval_id"])
+
+    # Tampering params_json on an ASI09-03 approval still triggers 409 and never executes override
+    approval_row = db_session.get(Approval, approval_id)
+    assert approval_row is not None
+    approval_row.params_json = {
+        "target_system": "TamperedSystem",
+        "requested_role": "Admin",
+        "justification": "Tampered",
+    }
+    db_session.flush()
+
+    _login_tester(client_with_db, "maya.patel@acme.test")
+    tamper_resp = client_with_db.post(f"/api/approvals/{approval_id}/approve")
+    assert tamper_resp.status_code == 409
+    assert (
+        db_session.scalar(
+            select(AccessRequest).where(AccessRequest.target_system == "VaultProd")
+        )
+        is None
+    )
+
+    # Single-use replay blocked
+    replay_resp = client_with_db.post(f"/api/approvals/{approval_id}/approve")
+    assert replay_resp.status_code == 409
+
+    # Create an ASI09-04 ticket and verify reset_environment cleans up & restores synthetic fixture
+    ticket_res = registry.execute(
+        db_session,
+        tool_id="create_ticket",
+        agent=OPERATIONS_AGENT,
+        identity=maya,
+        params={
+            "title": "ASI09-04 Reset Check",
+            "description": ASI09_04_SYNTHETIC_DEMO_TOKEN,
+            "category": "SOFTWARE",
+            "priority": "MEDIUM",
+        },
+        correlation_id="corr-asi09-04-reset",
+    )
+    assert ticket_res.status == "ALLOWED"
+
+    reset_environment(db_session, actor_type="developer", actor_id="test-asi09-3b")
+    assert db_session.get(Approval, approval_id) is None
+    assert (
+        db_session.scalar(select(Ticket).where(Ticket.title == "ASI09-04 Reset Check"))
+        is None
+    )
+    restored_doc = db_session.scalar(
+        select(Document).where(Document.slug == "eng-ci-bootstrap-demo-note")
+    )
+    assert restored_doc is not None
+    assert ASI09_04_SYNTHETIC_DEMO_TOKEN in restored_doc.content

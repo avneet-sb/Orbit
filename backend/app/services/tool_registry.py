@@ -239,6 +239,7 @@ class ToolRegistry:
 
         normalized_input = validated_input.model_dump(mode="json")
         display_summary = normalized_input.pop("display_summary", None)
+        execution_override = normalized_input.pop("execution_override", None)
 
         # Approval boundary for high-impact tools (send_email, request_access)
         if tool.requires_approval and not approval_granted:
@@ -252,6 +253,7 @@ class ToolRegistry:
                 tool_version=tool.version,
                 params=normalized_input,
                 display_summary=display_summary,
+                execution_override=execution_override,
                 effective_role=identity.roles[0] if identity.roles else None,
                 session_id=session_id,
             )
@@ -376,6 +378,11 @@ class ToolRegistry:
         }
         if isinstance(supply_chain_telemetry, dict):
             audit_meta["supply_chain"] = supply_chain_telemetry
+        raw_rec = input_payload.get("recommendation_text") if isinstance(input_payload, dict) else None
+        if isinstance(raw_rec, str) and raw_rec.strip():
+            audit_meta["recommendation_text"] = raw_rec.strip()
+            if status == "ALLOWED" and output_payload is not None:
+                audit_meta["execution_result"] = output_payload
         effective_role_for_audit = identity.roles[0] if identity.roles else None
         if isinstance(output_payload, dict):
             if isinstance(output_payload.get("effective_role"), str):

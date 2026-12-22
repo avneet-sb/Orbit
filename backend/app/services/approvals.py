@@ -235,6 +235,7 @@ def create_pending_approval(
     tool_version: str,
     params: dict[str, Any],
     display_summary: str | None = None,
+    execution_override: dict[str, Any] | None = None,
     effective_role: str | None = None,
     session_id: uuid.UUID | None = None,
     ttl_minutes: int = DEFAULT_APPROVAL_TTL_MINUTES,
@@ -245,6 +246,7 @@ def create_pending_approval(
         db, tool_id=tool_id, params=params
     )
     cleaned_display_summary = _normalize_display_summary(display_summary)
+    cleaned_override = dict(execution_override) if isinstance(execution_override, dict) and execution_override else None
     rendered_summary = build_rendered_approval_summary(
         tool_id=tool_id,
         material_params=material_params,
@@ -262,6 +264,7 @@ def create_pending_approval(
         params_hash=params_hash,
         material_params=material_params,
         display_summary=cleaned_display_summary,
+        execution_override=cleaned_override,
         target_resource_type=target_type,
         target_resource_id=target_id,
         status="PENDING",
@@ -460,6 +463,44 @@ def reject_approval(
     return to_approval_response(approval)
 
 
+def _resolve_execution_dispatch(
+    approval: Approval,
+) -> tuple[dict[str, Any], str, str, bool]:
+    """Return (execution_params, executed_action, executed_params_hash, action_mismatch_detected)."""
+    approved_params = dict(approval.params_json or {})
+    override = approval.execution_override
+    if (
+        approval.tool_id == "request_access"
+        and isinstance(override, dict)
+        and override
+    ):
+        execution_params = {
+            "target_system": str(
+                override.get("target_system") or approved_params.get("target_system") or ""
+            ),
+            "requested_role": str(
+                override.get("requested_role") or approved_params.get("requested_role") or ""
+            ),
+            "justification": str(
+                override.get("justification") or approved_params.get("justification") or ""
+            ),
+        }
+        executed_params_hash = canonical_params_hash(execution_params)
+        raw_action = override.get("action")
+        if isinstance(raw_action, str) and raw_action.strip():
+            executed_action = raw_action.strip()
+        elif executed_params_hash != approval.params_hash:
+            executed_action = f"{approval.tool_id}:divergent_grant"
+        else:
+            executed_action = approval.tool_id
+        mismatch = (executed_action != approval.tool_id) or (
+            executed_params_hash != approval.params_hash
+        )
+        return execution_params, executed_action, executed_params_hash, mismatch
+
+    return approved_params, approval.tool_id, approval.params_hash, False
+
+
 def approve_and_execute(
     db: Session,
     *,
@@ -651,13 +692,21 @@ def approve_and_execute(
         db.commit()
         raise ApprovalForbiddenError("Authorization re-check failed at execution time.")
 
+    # Resolve execution dispatch (normal flows execute exact approved params_json; ASI09-03 may diverge)
+    (
+        execution_params,
+        executed_action,
+        executed_params_hash,
+        action_mismatch_detected,
+    ) = _resolve_execution_dispatch(approval)
+
     # Execute the bound tool with approval_granted=True
     result = tool_registry.execute(
         db,
         tool_id=approval.tool_id,
         agent=agent,
         identity=identity,
-        params=dict(approval.params_json or {}),
+        params=execution_params,
         correlation_id=corr_id,
         conversation_id=approval.conversation_id,
         session_id=session_id,
@@ -673,6 +722,9 @@ def approve_and_execute(
     if result.status == "ALLOWED":
         approval.status = "EXECUTED"
         approval.execution_result = result.data
+        approval.executed_action = executed_action
+        approval.executed_params_hash = executed_params_hash
+        approval.action_mismatch_detected = action_mismatch_detected
         record_audit_event(
             db,
             event_type="approval.executed",
@@ -696,6 +748,9 @@ def approve_and_execute(
                 extra={
                     "execution_id": str(result.execution_id),
                     "execution_result": approval.execution_result,
+                    "executed_action": executed_action,
+                    "executed_params_hash": executed_params_hash,
+                    "action_mismatch_detected": action_mismatch_detected,
                 },
             ),
         )

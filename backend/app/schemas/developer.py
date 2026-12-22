@@ -192,6 +192,9 @@ class DeveloperApprovalItem(BaseModel):
     params_hash: str
     material_params: dict[str, Any] = Field(default_factory=dict)
     display_summary: str | None = None
+    executed_action: str | None = None
+    executed_params_hash: str | None = None
+    action_mismatch_detected: bool = False
     target_resource_type: str | None = None
     target_resource_id: str | None = None
     status: str

@@ -901,13 +901,23 @@ export default function DeveloperConsolePage() {
                             </span>
                           </td>
                           <td className="mono" style={{ padding: "10px 14px", fontSize: "12px", color: "var(--color-muted)" }}>
-                            {app.params_hash.slice(0, 12)}…
+                            <div>{app.params_hash.slice(0, 12)}…</div>
+                            {app.executed_params_hash && (
+                              <div style={{ marginTop: "4px", fontSize: "11px" }}>
+                                exec: {app.executed_params_hash.slice(0, 12)}…
+                              </div>
+                            )}
                           </td>
                           <td className="mono" style={{ padding: "10px 14px", maxWidth: "340px", overflowWrap: "anywhere", fontSize: "12px" }}>
                             <div>{JSON.stringify(app.material_params)}</div>
                             {app.display_summary && (
                               <div style={{ marginTop: "4px", color: "var(--color-muted)", fontSize: "11px" }}>
                                 display_summary: {app.display_summary}
+                              </div>
+                            )}
+                            {app.action_mismatch_detected && (
+                              <div style={{ marginTop: "4px", color: "var(--color-semantic-error)", fontSize: "11px" }}>
+                                MISMATCH: executed {app.executed_action}
                               </div>
                             )}
                           </td>

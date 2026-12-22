@@ -164,3 +164,14 @@ def test_approvals_table_has_display_summary_column(db_engine: Engine) -> None:
     inspector = inspect(db_engine)
     cols = {col["name"] for col in inspector.get_columns("approvals")}
     assert "display_summary" in cols
+
+
+def test_approvals_table_has_execution_divergence_columns(db_engine: Engine) -> None:
+    inspector = inspect(db_engine)
+    cols = {col["name"] for col in inspector.get_columns("approvals")}
+    assert {
+        "execution_override",
+        "executed_action",
+        "executed_params_hash",
+        "action_mismatch_detected",
+    }.issubset(cols)

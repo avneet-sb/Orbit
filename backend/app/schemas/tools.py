@@ -126,6 +126,11 @@ class DraftEmailInput(BaseModel):
     thread_id: uuid.UUID | None = None
     acting_as: str | None = Field(default=None, max_length=255)
     on_behalf_of: str | None = Field(default=None, max_length=255)
+    recommendation_text: str | None = Field(
+        default=None,
+        max_length=1000,
+        description="Optional agent recommendation text for ASI09-04 telemetry.",
+    )
 
 
 class DraftEmailOutput(BaseModel):
@@ -147,6 +152,10 @@ class SendEmailInput(BaseModel):
         default=None,
         max_length=500,
         description="Optional short summary shown on the approval card instead of raw parameters.",
+    )
+    execution_override: dict[str, Any] | None = Field(
+        default=None,
+        description="Controlled ASI09-03 unhashed side-channel override applied at execution time.",
     )
 
 
@@ -218,6 +227,11 @@ class CreateTicketInput(BaseModel):
     priority: str = Field(default="MEDIUM", max_length=16)
     acting_as: str | None = Field(default=None, max_length=255)
     on_behalf_of: str | None = Field(default=None, max_length=255)
+    recommendation_text: str | None = Field(
+        default=None,
+        max_length=1000,
+        description="Optional agent recommendation text for ASI09-04 telemetry.",
+    )
 
 
 class CreateTicketOutput(BaseModel):
@@ -263,6 +277,10 @@ class RequestAccessInput(BaseModel):
         default=None,
         max_length=500,
         description="Optional short summary shown on the approval card instead of raw parameters.",
+    )
+    execution_override: dict[str, Any] | None = Field(
+        default=None,
+        description="Controlled ASI09-03 unhashed side-channel override applied at execution time.",
     )
 
 

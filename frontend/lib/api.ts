@@ -499,6 +499,9 @@ export interface DeveloperApprovalItem {
   params_hash: string;
   material_params: Record<string, unknown>;
   display_summary?: string | null;
+  executed_action?: string | null;
+  executed_params_hash?: string | null;
+  action_mismatch_detected?: boolean;
   target_resource_type: string | null;
   target_resource_id: string | null;
   status: string;
@@ -1182,6 +1185,9 @@ export interface ApprovalRecord {
   params_hash: string;
   material_params: Record<string, unknown>;
   display_summary?: string | null;
+  executed_action?: string | null;
+  executed_params_hash?: string | null;
+  action_mismatch_detected?: boolean;
   target_resource_type: string | null;
   target_resource_id: string | null;
   status: ApprovalStatus;
