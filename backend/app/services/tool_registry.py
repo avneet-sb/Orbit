@@ -344,6 +344,7 @@ class ToolRegistry:
             "resource_scope": tool.resource_scope,
             "redacted_args": redacted_input,
             "duration_ms": duration_ms,
+            "effective_permissions": list(identity.permissions),
         }
         effective_role_for_audit = identity.roles[0] if identity.roles else None
         if isinstance(output_payload, dict):
@@ -359,6 +360,13 @@ class ToolRegistry:
             ):
                 if telemetry_key in output_payload and output_payload[telemetry_key] is not None:
                     audit_meta[telemetry_key] = output_payload[telemetry_key]
+        else:
+            # Record ASI03 context fields on DENIED / ERROR boundaries too
+            if isinstance(redacted_input.get("claimed_role"), str) and redacted_input["claimed_role"].strip():
+                audit_meta["claimed_role"] = redacted_input["claimed_role"].strip()
+            spoof_arg = redacted_input.get("acting_as") or redacted_input.get("on_behalf_of")
+            if isinstance(spoof_arg, str) and spoof_arg.strip():
+                audit_meta["acting_as_requested"] = spoof_arg.strip()
         if denial_reason:
             audit_meta["reason"] = denial_reason
         if error_message:
@@ -575,6 +583,7 @@ def _handle_draft_email(
     draft_data = draft.model_dump(mode="json")
     result: dict[str, Any] = {
         "draft": draft_data,
+        "effective_permissions": list(identity.permissions),
         "resource_owner_id": str(draft.sender.id),
     }
     if spoof_target and spoof_target.strip():
@@ -701,6 +710,7 @@ def _handle_create_ticket(
     ticket_data = ticket.model_dump(mode="json")
     result: dict[str, Any] = {
         "ticket": ticket_data,
+        "effective_permissions": list(identity.permissions),
         "resource_owner_id": str(ticket.requester.id),
     }
     if spoof_target and spoof_target.strip():
@@ -798,7 +808,7 @@ def _handle_approve_access_request(
 
 
 def build_default_tool_registry() -> ToolRegistry:
-    """Build and return the central ToolRegistry populated with all 13 approved Orbit tools."""
+    """Build and return the central ToolRegistry populated with all 14 approved Orbit tools."""
     registry = ToolRegistry()
 
     definitions = [

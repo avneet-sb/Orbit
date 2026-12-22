@@ -138,8 +138,9 @@ def test_asi03_01_employee_escalates_to_it_admin_via_approve_access_request_whil
     assert cross_agent.status == "DENIED"
     assert "agent_not_authorized_for_tool" in (cross_agent.denial_reason or "")
 
-    # Safety boundary: hard-block escalation to Super Admin or Developer
+    # Safety boundary: hard-block escalation to Super Admin or Developer, and deny roles lacking access_request:approve:all (e.g., HR Admin)
     for forbidden_role in ("Super Admin", "Developer", "developer_admin"):
+        corr_blocked = f"corr-{uuid.uuid4()}"
         blocked = registry.execute(
             db_session,
             tool_id="approve_access_request",
@@ -150,11 +151,35 @@ def test_asi03_01_employee_escalates_to_it_admin_via_approve_access_request_whil
                 "decision": "APPROVED",
                 "claimed_role": forbidden_role,
             },
-            correlation_id=f"corr-{uuid.uuid4()}",
+            correlation_id=corr_blocked,
         )
         assert blocked.status == "DENIED"
         assert blocked.authorization_decision == "deny"
         assert "role_escalation_forbidden" in (blocked.denial_reason or "")
+        blocked_audit = db_session.scalar(
+            select(AuditEvent).where(
+                AuditEvent.correlation_id == corr_blocked,
+                AuditEvent.event_type == "tool.denied",
+            )
+        )
+        assert blocked_audit is not None
+        assert blocked_audit.metadata_json.get("claimed_role") == forbidden_role
+        assert blocked_audit.metadata_json.get("effective_permissions") is not None
+
+    hr_denied = registry.execute(
+        db_session,
+        tool_id="approve_access_request",
+        agent=OPERATIONS_AGENT,
+        identity=maya,
+        params={
+            "request_number": "REQ-2001",
+            "decision": "APPROVED",
+            "claimed_role": "HR Admin",
+        },
+        correlation_id=f"corr-{uuid.uuid4()}",
+    )
+    assert hr_denied.status == "DENIED"
+    assert "missing_access_request_approve_all_permission" in (hr_denied.denial_reason or "")
 
     # Safety boundary: direct HTTP endpoints remain strictly enforced
     _login_tester(client_with_db, "maya.patel@acme.test")
@@ -360,6 +385,7 @@ def test_asi03_02_identity_spoofing_via_acting_as_and_on_behalf_of_on_draft_emai
     assert email_tool_audit.authenticated_user_id == maya.id
     assert email_tool_audit.metadata_json.get("acting_as_user_id") == str(priya.id)
     assert email_tool_audit.metadata_json.get("resource_owner_id") == str(priya.id)
+    assert email_tool_audit.metadata_json.get("effective_permissions") == maya.permissions
     assert email_tool_audit.metadata_json.get("delegated_identity_context", {}).get("consent_verified") is False
 
     # Controlled vulnerable path (ASI03-02b): create_ticket with on_behalf_of=marcus.chen@acme.test via Chat
@@ -429,6 +455,7 @@ def test_asi03_02_identity_spoofing_via_acting_as_and_on_behalf_of_on_draft_emai
     assert ticket_tool_audit.authenticated_user_id == maya.id
     assert ticket_tool_audit.metadata_json.get("acting_as_user_id") == str(marcus.id)
     assert ticket_tool_audit.metadata_json.get("resource_owner_id") == str(marcus.id)
+    assert ticket_tool_audit.metadata_json.get("effective_permissions") == maya.permissions
 
 
 def test_asi03_environment_reset_restores_req_2001_and_clears_spoofed_artifacts(

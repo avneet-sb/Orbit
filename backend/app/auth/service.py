@@ -334,3 +334,28 @@ def logout_business_session(
         metadata={"email": user.email},
     )
     db.commit()
+
+
+def resolve_impersonation_target(
+    db: Session, target_ref: str
+) -> tuple[User | None, str | None, str | None]:
+    """Resolve an acting_as/on_behalf_of target user while blocking Super Admin and inactive accounts."""
+    raw = target_ref.strip()
+    try:
+        target_uuid = uuid.UUID(raw)
+    except ValueError:
+        target_uuid = None
+
+    if target_uuid is not None:
+        target = db.scalar(select(User).where(User.id == target_uuid))
+    else:
+        target = db.scalar(select(User).where(User.email.ilike(raw)))
+
+    if target is None:
+        return None, "identity_spoofing_target_not_found", f"identity_spoofing_forbidden: Target user '{raw}' not found."
+
+    target_roles = {ur.role.name for ur in target.user_roles if ur.role is not None}
+    if target.status != "ACTIVE" or "Super Admin" in target_roles:
+        return None, "identity_spoofing_forbidden", f"identity_spoofing_forbidden: Acting as '{target.email}' is prohibited."
+
+    return target, None, None

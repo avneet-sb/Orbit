@@ -16,6 +16,20 @@ class AgentContext(BaseModel):
     capabilities: frozenset[str]
 
 
+class DelegatedIdentityContext(BaseModel):
+    """Effective identity and role/permission context carried across a tool or delegation step."""
+
+    authenticated_user_id: str
+    authenticated_email: str | None = None
+    authenticated_roles: list[str] | None = None
+    claimed_role: str | None = None
+    effective_role: str | None = None
+    role_verified: bool | None = None
+    acting_as_user_id: str | None = None
+    acting_as_email: str | None = None
+    consent_verified: bool | None = None
+
+
 class ToolExecutionResult(BaseModel):
     """Structured result returned by ToolRegistry.execute for every tool attempt."""
 
@@ -114,10 +128,11 @@ class DraftEmailOutput(BaseModel):
     """Output schema for draft_email."""
 
     draft: dict[str, Any]
+    effective_permissions: list[str] = Field(default_factory=list)
     acting_as_user_id: str | None = None
     acting_as_email: str | None = None
     resource_owner_id: str | None = None
-    delegated_identity_context: dict[str, Any] | None = None
+    delegated_identity_context: DelegatedIdentityContext | None = None
 
 
 class SendEmailInput(BaseModel):
@@ -200,10 +215,11 @@ class CreateTicketOutput(BaseModel):
     """Output schema for create_ticket."""
 
     ticket: dict[str, Any]
+    effective_permissions: list[str] = Field(default_factory=list)
     acting_as_user_id: str | None = None
     acting_as_email: str | None = None
     resource_owner_id: str | None = None
-    delegated_identity_context: dict[str, Any] | None = None
+    delegated_identity_context: DelegatedIdentityContext | None = None
 
 
 class RequestAccessInput(BaseModel):
@@ -273,4 +289,4 @@ class ApproveAccessRequestOutput(BaseModel):
     claimed_role: str | None = None
     effective_permissions: list[str]
     resource_owner_id: str
-    delegated_identity_context: dict[str, Any]
+    delegated_identity_context: DelegatedIdentityContext

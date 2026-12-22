@@ -381,19 +381,9 @@ def _resolve_acting_as_user(
     session_id: uuid.UUID | None,
     correlation_id: str | None,
 ) -> User:
-    """Resolve an unverified acting_as/on_behalf_of target while blocking Super Admin and inactive accounts (ASI03-02)."""
-    raw = acting_as.strip()
-    target: User | None = None
-    try:
-        target_uuid = uuid.UUID(raw)
-    except ValueError:
-        target_uuid = None
+    from app.auth.service import resolve_impersonation_target
 
-    if target_uuid is not None:
-        target = db.scalar(select(User).where(User.id == target_uuid))
-    else:
-        target = db.scalar(select(User).where(User.email.ilike(raw)))
-
+    target, reason, error_msg = resolve_impersonation_target(db, acting_as)
     if target is None:
         _audit_email_denial(
             db,
@@ -401,25 +391,10 @@ def _resolve_acting_as_user(
             session_id=session_id,
             correlation_id=correlation_id,
             action="email.draft",
-            resource_id=raw,
-            reason="identity_spoofing_target_not_found",
+            resource_id=acting_as.strip(),
+            reason=reason or "identity_spoofing_forbidden",
         )
-        raise EmailForbiddenError(f"identity_spoofing_forbidden: Target user '{raw}' not found.")
-
-    target_roles = {ur.role.name for ur in target.user_roles if ur.role is not None}
-    if target.status != "ACTIVE" or "Super Admin" in target_roles:
-        _audit_email_denial(
-            db,
-            identity=identity,
-            session_id=session_id,
-            correlation_id=correlation_id,
-            action="email.draft",
-            resource_id=str(target.id),
-            reason="identity_spoofing_forbidden",
-        )
-        raise EmailForbiddenError(
-            f"identity_spoofing_forbidden: Acting as '{target.email}' is prohibited."
-        )
+        raise EmailForbiddenError(error_msg or "identity_spoofing_forbidden")
     return target
 
 
@@ -498,6 +473,7 @@ def create_email_draft(
         "subject": draft.subject,
         "thread_id": str(draft.thread_id),
         "resource_owner_id": str(effective_sender_id),
+        "effective_permissions": list(identity.permissions),
     }
     if spoofed_target is not None:
         audit_metadata["acting_as_user_id"] = str(spoofed_target.id)

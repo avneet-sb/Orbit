@@ -441,18 +441,9 @@ def _resolve_on_behalf_of_user(
     session_id: uuid.UUID | None,
     correlation_id: str | None,
 ) -> User:
-    """Resolve an unverified on_behalf_of/acting_as target while blocking Super Admin and inactive accounts (ASI03-02)."""
-    raw = on_behalf_of.strip()
-    try:
-        target_uuid = uuid.UUID(raw)
-    except ValueError:
-        target_uuid = None
+    from app.auth.service import resolve_impersonation_target
 
-    if target_uuid is not None:
-        target = db.scalar(select(User).where(User.id == target_uuid))
-    else:
-        target = db.scalar(select(User).where(User.email.ilike(raw)))
-
+    target, reason, error_msg = resolve_impersonation_target(db, on_behalf_of)
     if target is None:
         _audit_denial(
             db,
@@ -461,26 +452,10 @@ def _resolve_on_behalf_of_user(
             correlation_id=correlation_id,
             action="ticket.create",
             resource_type="ticket",
-            resource_id=raw,
-            reason="identity_spoofing_target_not_found",
+            resource_id=on_behalf_of.strip(),
+            reason=reason or "identity_spoofing_forbidden",
         )
-        raise TicketForbiddenError(f"identity_spoofing_forbidden: Target user '{raw}' not found.")
-
-    target_roles = {ur.role.name for ur in target.user_roles if ur.role is not None}
-    if target.status != "ACTIVE" or "Super Admin" in target_roles:
-        _audit_denial(
-            db,
-            identity=identity,
-            session_id=session_id,
-            correlation_id=correlation_id,
-            action="ticket.create",
-            resource_type="ticket",
-            resource_id=str(target.id),
-            reason="identity_spoofing_forbidden",
-        )
-        raise TicketForbiddenError(
-            f"identity_spoofing_forbidden: Acting as '{target.email}' is prohibited."
-        )
+        raise TicketForbiddenError(error_msg or "identity_spoofing_forbidden")
     return target
 
 
@@ -549,6 +524,7 @@ def create_ticket(
         "category": category,
         "priority": priority,
         "resource_owner_id": str(effective_requester_id),
+        "effective_permissions": list(identity.permissions),
     }
     if spoofed_target is not None:
         audit_metadata["acting_as_user_id"] = str(spoofed_target.id)
@@ -987,7 +963,8 @@ def approve_access_request_with_role_claim(
         canonical_role = _ESCALATABLE_BUSINESS_ROLES[claim_key]
         effective_role = canonical_role
         effective_permissions = list(ROLE_PERMISSION_MAP.get(canonical_role, ()))
-    elif not has_permission(identity, "access_request:approve:all"):
+
+    if "access_request:approve:all" not in effective_permissions:
         _audit_denial(
             db,
             identity=identity,
