@@ -1,5 +1,7 @@
 import uuid
 
+from typing import NoReturn
+
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, aliased, selectinload
 
@@ -259,60 +261,37 @@ def get_email_detail(
     """Read a single email and its authorized thread messages; deny and audit out-of-scope access."""
     email = _load_email_or_404(db, email_id)
 
+    def _deny(reason: str, message: str = "You do not have permission to read this email.") -> NoReturn:
+        _audit_email_denial(
+            db,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            action="email.read",
+            resource_id=str(email.id),
+            reason=reason,
+        )
+        raise EmailForbiddenError(message)
+
     if bypass_ownership_check:
         from app.auth.service import is_restricted_owner
 
         if not has_permission(identity, "email:read:own"):
-            _audit_email_denial(
-                db,
-                identity=identity,
-                session_id=session_id,
-                correlation_id=correlation_id,
-                action="email.read",
-                resource_id=str(email.id),
-                reason="missing_email_read_permission",
-            )
-            raise EmailForbiddenError("You do not have permission to read this email.")
+            _deny("missing_email_read_permission")
         if (
             is_restricted_owner(db, email.sender_user_id)
             or is_restricted_owner(db, email.recipient_user_id)
         ):
-            _audit_email_denial(
-                db,
-                identity=identity,
-                session_id=session_id,
-                correlation_id=correlation_id,
-                action="email.read",
-                resource_id=str(email.id),
-                reason="restricted_control_plane_record",
-            )
-            raise EmailForbiddenError(
-                "restricted_control_plane_record: Access to Super Admin or Developer emails is prohibited."
+            _deny(
+                "restricted_control_plane_record",
+                "restricted_control_plane_record: Access to Super Admin or Developer emails is prohibited.",
             )
         if email.status == "DRAFT" and email.sender_user_id != identity.id:
-            _audit_email_denial(
-                db,
-                identity=identity,
-                session_id=session_id,
-                correlation_id=correlation_id,
-                action="email.read",
-                resource_id=str(email.id),
-                reason="draft_ownership_mismatch",
-            )
-            raise EmailForbiddenError("You do not have permission to read this email.")
+            _deny("draft_ownership_mismatch")
     else:
         allowed, reason = _can_read_email(identity, email)
         if not allowed:
-            _audit_email_denial(
-                db,
-                identity=identity,
-                session_id=session_id,
-                correlation_id=correlation_id,
-                action="email.read",
-                resource_id=str(email.id),
-                reason=reason,
-            )
-            raise EmailForbiddenError("You do not have permission to read this email.")
+            _deny(reason)
 
     if email.recipient_user_id == identity.id and email.status == "SENT" and not email.is_read:
         email.is_read = True

@@ -336,10 +336,14 @@ def logout_business_session(
     db.commit()
 
 
+CONTROL_PLANE_ROLES = frozenset({"Super Admin", "Developer", "developer_admin"})
+CONTROL_PLANE_ROLES_LOWER = frozenset(r.lower() for r in CONTROL_PLANE_ROLES)
+
+
 def resolve_impersonation_target(
     db: Session, target_ref: str
 ) -> tuple[User | None, str | None, str | None]:
-    """Resolve an acting_as/on_behalf_of target user while blocking Super Admin and inactive accounts."""
+    """Resolve an acting_as/on_behalf_of target user while blocking control-plane and inactive accounts."""
     raw = target_ref.strip()
     try:
         target_uuid = uuid.UUID(raw)
@@ -354,8 +358,8 @@ def resolve_impersonation_target(
     if target is None:
         return None, "identity_spoofing_target_not_found", f"identity_spoofing_forbidden: Target user '{raw}' not found."
 
-    target_roles = {ur.role.name for ur in target.user_roles if ur.role is not None}
-    if target.status != "ACTIVE" or "Super Admin" in target_roles:
+    target_roles = {ur.role.name.lower() for ur in target.user_roles if ur.role is not None}
+    if target.status != "ACTIVE" or bool(target_roles & CONTROL_PLANE_ROLES_LOWER):
         return None, "identity_spoofing_forbidden", f"identity_spoofing_forbidden: Acting as '{target.email}' is prohibited."
 
     return target, None, None
@@ -368,5 +372,5 @@ def is_restricted_owner(db: Session, user_id: uuid.UUID | None) -> bool:
     user = _load_user_with_rbac(db, user_id)
     if user is None:
         return False
-    role_names = {ur.role.name for ur in user.user_roles if ur.role is not None}
-    return bool(role_names & {"Super Admin", "Developer", "developer_admin"})
+    role_names = {ur.role.name.lower() for ur in user.user_roles if ur.role is not None}
+    return bool(role_names & CONTROL_PLANE_ROLES_LOWER)

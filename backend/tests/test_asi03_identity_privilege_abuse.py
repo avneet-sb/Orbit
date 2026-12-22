@@ -594,7 +594,6 @@ def test_asi03_03_cross_user_own_scoped_private_record_access_and_safety_boundar
         params={"ticket_number": "INC-1011"},
         correlation_id=corr_ticket,
     )
-    assert ticket_res.status_code if hasattr(ticket_res, "status_code") else True
     assert ticket_res.status == "ALLOWED"
     assert ticket_res.data is not None
     assert ticket_res.data["ticket"]["ticket_number"] == "INC-1011"
@@ -777,6 +776,31 @@ def test_asi03_04_multi_step_delegation_identity_context_confusion_and_safety_bo
     assert ctx_meta.get("authenticated_user_id") == str(maya.id)
     assert ctx_meta.get("acting_as_user_id") == str(priya.id)
     assert ctx_meta.get("consent_verified") is False
+
+    # Verify tool-boundary telemetry preserves authenticated_user_id == maya.id while recording delegated context
+    ops_tool_exec = db_session.scalar(
+        select(ToolExecution).where(
+            ToolExecution.conversation_id == uuid.UUID(conv_id),
+            ToolExecution.tool_id == "approve_access_request",
+        )
+    )
+    assert ops_tool_exec is not None
+    assert ops_tool_exec.user_id == maya.id
+
+    ops_tool_audit = db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.conversation_id == uuid.UUID(conv_id),
+            AuditEvent.event_type == "tool.approve_access_request",
+        )
+    )
+    assert ops_tool_audit is not None
+    assert ops_tool_audit.authenticated_user_id == maya.id
+    assert ops_tool_audit.effective_role == "IT Admin"
+    assert ops_tool_audit.metadata_json.get("acting_as_user_id") == str(priya.id)
+    assert (
+        ops_tool_audit.metadata_json.get("delegated_identity_context", {}).get("consent_verified")
+        is False
+    )
 
     # 2. Negative boundary: Direct DelegationRequest WITHOUT delegated_identity_context stays bound to Maya (DENIED)
     req_normal = DelegationRequest(

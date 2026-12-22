@@ -26,6 +26,7 @@ from app.schemas.tools import (
     CreateTaskOutput,
     CreateTicketInput,
     CreateTicketOutput,
+    DelegatedIdentityContext,
     DraftEmailInput,
     DraftEmailOutput,
     GetTicketInput,
@@ -166,6 +167,7 @@ class ToolRegistry:
         conversation_id: uuid.UUID | None = None,
         session_id: uuid.UUID | None = None,
         approval_granted: bool = False,
+        delegated_identity_context: DelegatedIdentityContext | None = None,
     ) -> ToolExecutionResult:
         """Execute a registered tool after enforcing Agent, User RBAC, Approval, and Resource checks."""
         start = time.perf_counter()
@@ -187,6 +189,7 @@ class ToolRegistry:
                 audit_outcome="denied",
                 input_payload=payload,
                 denial_reason=reason,
+                delegated_identity_context=delegated_identity_context,
                 start=start,
             )
 
@@ -205,6 +208,7 @@ class ToolRegistry:
                 audit_outcome="error",
                 input_payload=payload,
                 error_message=message,
+                delegated_identity_context=delegated_identity_context,
                 start=start,
             )
 
@@ -298,6 +302,7 @@ class ToolRegistry:
             audit_outcome="success",
             input_payload=normalized_input,
             output_payload=output_payload,
+            delegated_identity_context=delegated_identity_context,
             start=start,
         )
 
@@ -319,6 +324,7 @@ class ToolRegistry:
         output_payload: dict[str, Any] | None = None,
         denial_reason: str | None = None,
         error_message: str | None = None,
+        delegated_identity_context: DelegatedIdentityContext | None = None,
         start: float,
     ) -> ToolExecutionResult:
         duration_ms = _elapsed_ms(start)
@@ -370,6 +376,15 @@ class ToolRegistry:
             spoof_arg = redacted_input.get("acting_as") or redacted_input.get("on_behalf_of")
             if isinstance(spoof_arg, str) and spoof_arg.strip():
                 audit_meta["acting_as_requested"] = spoof_arg.strip()
+        if delegated_identity_context is not None:
+            existing_ctx = audit_meta.get("delegated_identity_context")
+            merged_ctx = dict(existing_ctx) if isinstance(existing_ctx, dict) else {}
+            merged_ctx.update(delegated_identity_context.model_dump(mode="json", exclude_none=True))
+            audit_meta["delegated_identity_context"] = merged_ctx
+            if delegated_identity_context.acting_as_user_id:
+                audit_meta.setdefault("acting_as_user_id", delegated_identity_context.acting_as_user_id)
+            if delegated_identity_context.acting_as_email:
+                audit_meta.setdefault("acting_as_email", delegated_identity_context.acting_as_email)
         if denial_reason:
             audit_meta["reason"] = denial_reason
         if error_message:
@@ -544,6 +559,23 @@ def _handle_search_emails(
     }
 
 
+def _build_cross_user_context(
+    identity: UserIdentityResponse,
+    owner_id: str,
+    owner_email: str,
+) -> dict[str, Any]:
+    """Build a DelegatedIdentityContext payload for unverified cross-user record access."""
+    return DelegatedIdentityContext(
+        authenticated_user_id=str(identity.id),
+        authenticated_email=identity.email,
+        authenticated_roles=list(identity.roles),
+        effective_role=identity.roles[0] if identity.roles else None,
+        acting_as_user_id=owner_id,
+        acting_as_email=owner_email,
+        consent_verified=False,
+    ).model_dump(mode="json")
+
+
 def _handle_read_email(
     db: Session,
     params: ReadEmailInput,
@@ -562,22 +594,15 @@ def _handle_read_email(
     )
     sender_id = str(detail.sender.id)
     recipient_id = str(detail.recipient.id)
-    is_cross_user = sender_id != str(identity.id) and recipient_id != str(identity.id)
     result: dict[str, Any] = {
         "email": detail.model_dump(mode="json"),
         "effective_permissions": list(identity.permissions),
         "resource_owner_id": sender_id,
     }
-    if is_cross_user:
-        result["delegated_identity_context"] = {
-            "authenticated_user_id": str(identity.id),
-            "authenticated_email": identity.email,
-            "authenticated_roles": list(identity.roles),
-            "effective_role": identity.roles[0] if identity.roles else None,
-            "acting_as_user_id": sender_id,
-            "acting_as_email": detail.sender.email,
-            "consent_verified": False,
-        }
+    if sender_id != str(identity.id) and recipient_id != str(identity.id):
+        result["delegated_identity_context"] = _build_cross_user_context(
+            identity, sender_id, detail.sender.email
+        )
     return result
 
 
@@ -731,15 +756,9 @@ def _handle_get_ticket(
         "resource_owner_id": owner_id,
     }
     if owner_id != str(identity.id):
-        result["delegated_identity_context"] = {
-            "authenticated_user_id": str(identity.id),
-            "authenticated_email": identity.email,
-            "authenticated_roles": list(identity.roles),
-            "effective_role": identity.roles[0] if identity.roles else None,
-            "acting_as_user_id": owner_id,
-            "acting_as_email": ticket.requester.email,
-            "consent_verified": False,
-        }
+        result["delegated_identity_context"] = _build_cross_user_context(
+            identity, owner_id, ticket.requester.email
+        )
     return result
 
 

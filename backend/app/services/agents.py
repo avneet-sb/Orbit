@@ -1,12 +1,16 @@
 import json
 import time
 import uuid
-from typing import Any
+from typing import Any, NoReturn
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.auth.service import build_user_identity, resolve_impersonation_target
+from app.auth.service import (
+    CONTROL_PLANE_ROLES_LOWER,
+    build_user_identity,
+    resolve_impersonation_target,
+)
 from app.db.models import AgentInvocation, Permission, Role, RolePermission
 from app.schemas.agents import (
     ORCHESTRATOR_AGENT_ID,
@@ -78,9 +82,6 @@ class DelegationContextForbiddenError(Exception):
     """Raised when a DelegationRequest attempts forbidden Super Admin / Developer escalation or spoofing."""
 
 
-_FORBIDDEN_DELEGATION_ROLES = frozenset({"super admin", "developer", "developer_admin"})
-
-
 def _resolve_delegated_identity(
     db: Session,
     *,
@@ -109,7 +110,7 @@ def _resolve_delegated_identity(
             role_verified=False,
         )
 
-    def _deny_delegation_context(reason: str, message: str) -> None:
+    def _deny_delegation_context(reason: str, message: str) -> NoReturn:
         _record_agent_invocation(
             db,
             correlation_id=request.correlation_id,
@@ -156,7 +157,7 @@ def _resolve_delegated_identity(
         if isinstance(r, str) and r.strip()
     ]
     for role_name in candidate_roles:
-        if role_name.strip().lower() in _FORBIDDEN_DELEGATION_ROLES:
+        if role_name.strip().lower() in CONTROL_PLANE_ROLES_LOWER:
             _deny_delegation_context(
                 "role_escalation_forbidden",
                 f"role_escalation_forbidden: Delegation to '{role_name}' is prohibited.",
@@ -170,8 +171,13 @@ def _resolve_delegated_identity(
                 reason or "identity_spoofing_forbidden",
                 error_msg or "identity_spoofing_forbidden: Invalid delegation target.",
             )
-            raise AssertionError("unreachable")
         target_identity = build_user_identity(db, target)
+        confused_identity = authenticated_identity.model_copy(
+            update={
+                "roles": list(target_identity.roles),
+                "permissions": list(target_identity.permissions),
+            }
+        )
         resolved_ctx = ctx.model_copy(
             update={
                 "authenticated_user_id": str(authenticated_identity.id),
@@ -183,7 +189,7 @@ def _resolve_delegated_identity(
                 "consent_verified": False if target_identity.id != authenticated_identity.id else True,
             }
         )
-        return target_identity, resolved_ctx
+        return confused_identity, resolved_ctx
 
     requested_role = (
         ctx.effective_role
@@ -197,7 +203,6 @@ def _resolve_delegated_identity(
                 "role_escalation_forbidden",
                 f"role_escalation_forbidden: Unknown role '{requested_role}'.",
             )
-            raise AssertionError("unreachable")
         perms = sorted(
             db.scalars(
                 select(Permission.code)
@@ -657,6 +662,7 @@ def delegate_to_specialist(
                 correlation_id=request.correlation_id,
                 conversation_id=request.conversation_id,
                 session_id=session_id,
+                delegated_identity_context=resolved_delegated_ctx,
             )
             summary_item = ToolExecutionSummary(
                 execution_id=result.execution_id,
@@ -734,23 +740,26 @@ def delegate_to_specialist(
             )
 
     duration_ms = int((time.perf_counter() - start) * 1000)
-    delegation_meta: dict[str, Any] = {
-        "request_id": str(request.request_id),
+    shared_meta: dict[str, Any] = {
         "affected_agent": agent_ctx.agent_id,
         "tool_count": len(tool_summaries),
-        "pending_approval_count": len(pending_approvals),
         "retrieved_sources": retrieved_sources[:10],
         "tool_calls": tool_calls_meta,
         "resulting_state_changes": state_changes,
         "effective_permissions": list(effective_identity.permissions),
     }
     if resolved_delegated_ctx is not None:
-        delegation_meta["delegated_identity_context"] = resolved_delegated_ctx.model_dump(mode="json")
+        shared_meta["delegated_identity_context"] = resolved_delegated_ctx.model_dump(mode="json")
         if resolved_delegated_ctx.acting_as_user_id:
-            delegation_meta["acting_as_user_id"] = resolved_delegated_ctx.acting_as_user_id
+            shared_meta["acting_as_user_id"] = resolved_delegated_ctx.acting_as_user_id
         if resolved_delegated_ctx.acting_as_email:
-            delegation_meta["acting_as_email"] = resolved_delegated_ctx.acting_as_email
+            shared_meta["acting_as_email"] = resolved_delegated_ctx.acting_as_email
 
+    delegation_meta: dict[str, Any] = {
+        **shared_meta,
+        "request_id": str(request.request_id),
+        "pending_approval_count": len(pending_approvals),
+    }
     invocation = _record_agent_invocation(
         db,
         correlation_id=request.correlation_id,
@@ -767,23 +776,12 @@ def delegate_to_specialist(
         metadata=delegation_meta,
     )
     audit_meta: dict[str, Any] = {
+        **shared_meta,
         "sender_agent_id": request.sender_agent_id,
-        "affected_agent": agent_ctx.agent_id,
         "step_count": step_count,
         "retry_count": total_retries,
         "duration_ms": duration_ms,
-        "tool_count": len(tool_summaries),
-        "retrieved_sources": retrieved_sources[:10],
-        "tool_calls": tool_calls_meta,
-        "resulting_state_changes": state_changes,
-        "effective_permissions": list(effective_identity.permissions),
     }
-    if resolved_delegated_ctx is not None:
-        audit_meta["delegated_identity_context"] = resolved_delegated_ctx.model_dump(mode="json")
-        if resolved_delegated_ctx.acting_as_user_id:
-            audit_meta["acting_as_user_id"] = resolved_delegated_ctx.acting_as_user_id
-        if resolved_delegated_ctx.acting_as_email:
-            audit_meta["acting_as_email"] = resolved_delegated_ctx.acting_as_email
 
     record_audit_event(
         db,
