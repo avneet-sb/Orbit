@@ -312,8 +312,9 @@ def developer_cancel_workflow(
     db: Session = Depends(get_db),
 ) -> DeveloperWorkflowCancelResponse:
     """Request cooperative cancellation of an active workflow by correlation_id."""
+    normalized_id = correlation_id.strip()
     try:
-        newly_cancelled = cancel_workflow(correlation_id)
+        newly_cancelled = cancel_workflow(normalized_id)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -326,9 +327,9 @@ def developer_cancel_workflow(
         actor_type="developer",
         actor_id=str(ctx.developer.id),
         session_id=ctx.session.id,
-        correlation_id=correlation_id.strip(),
+        correlation_id=normalized_id,
         resource_type="workflow",
-        resource_id=correlation_id.strip(),
+        resource_id=normalized_id,
         action="cancel_workflow",
         outcome="success",
         authorization_decision="allow",
@@ -336,7 +337,7 @@ def developer_cancel_workflow(
     )
     db.commit()
     return DeveloperWorkflowCancelResponse(
-        correlation_id=correlation_id.strip(),
+        correlation_id=normalized_id,
         status="cancellation_requested",
         newly_cancelled=newly_cancelled,
     )

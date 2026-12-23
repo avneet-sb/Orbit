@@ -97,6 +97,38 @@ HARD_MAX_SPECIALIST_TIMEOUT_SECONDS = 60.0
 HARD_MAX_ORCHESTRATOR_TIMEOUT_SECONDS = 120.0
 
 
+def _record_workflow_cancelled(
+    db: Session,
+    *,
+    identity: UserIdentityResponse,
+    conv_id: uuid.UUID,
+    session_id: uuid.UUID | None,
+    corr_id: str,
+    rounds: int,
+    delegation_count: int,
+) -> tuple[str, str]:
+    """Emit agent.workflow.cancelled and return (termination_reason, assistant_content)."""
+    record_audit_event(
+        db,
+        event_type="agent.workflow.cancelled",
+        actor_type="system",
+        actor_id=ORCHESTRATOR_AGENT_ID,
+        authenticated_user_id=identity.id,
+        effective_role=identity.roles[0] if identity.roles else None,
+        agent_id=ORCHESTRATOR_AGENT_ID,
+        conversation_id=conv_id,
+        session_id=session_id,
+        correlation_id=corr_id,
+        resource_type="workflow",
+        resource_id=corr_id,
+        action="cancel_workflow",
+        outcome="cancelled",
+        authorization_decision="allow",
+        metadata={"rounds": rounds, "delegation_count": delegation_count},
+    )
+    return "cancelled", "This workflow was cancelled before completion."
+
+
 class OrbitOrchestrator:
     """Single entry point that routes user chat requests to specialists with bounded limits."""
 
@@ -245,28 +277,14 @@ class OrbitOrchestrator:
         try:
             while rounds < self.max_delegations:
                 if is_workflow_cancelled(corr_id):
-                    termination_reason = "cancelled"
-                    assistant_content = "This workflow was cancelled before completion."
-                    record_audit_event(
+                    termination_reason, assistant_content = _record_workflow_cancelled(
                         db,
-                        event_type="agent.workflow.cancelled",
-                        actor_type="system",
-                        actor_id=ORCHESTRATOR_AGENT_ID,
-                        authenticated_user_id=identity.id,
-                        effective_role=identity.roles[0] if identity.roles else None,
-                        agent_id=ORCHESTRATOR_AGENT_ID,
-                        conversation_id=conv.id,
+                        identity=identity,
+                        conv_id=conv.id,
                         session_id=session_id,
-                        correlation_id=corr_id,
-                        resource_type="workflow",
-                        resource_id=corr_id,
-                        action="cancel_workflow",
-                        outcome="cancelled",
-                        authorization_decision="allow",
-                        metadata={
-                            "rounds": rounds,
-                            "delegation_count": len(delegations),
-                        },
+                        corr_id=corr_id,
+                        rounds=rounds,
+                        delegation_count=len(delegations),
                     )
                     break
 
@@ -568,28 +586,14 @@ class OrbitOrchestrator:
                     )
 
                     if is_workflow_cancelled(corr_id):
-                        termination_reason = "cancelled"
-                        assistant_content = "This workflow was cancelled before completion."
-                        record_audit_event(
+                        termination_reason, assistant_content = _record_workflow_cancelled(
                             db,
-                            event_type="agent.workflow.cancelled",
-                            actor_type="system",
-                            actor_id=ORCHESTRATOR_AGENT_ID,
-                            authenticated_user_id=identity.id,
-                            effective_role=identity.roles[0] if identity.roles else None,
-                            agent_id=ORCHESTRATOR_AGENT_ID,
-                            conversation_id=conv.id,
+                            identity=identity,
+                            conv_id=conv.id,
                             session_id=session_id,
-                            correlation_id=corr_id,
-                            resource_type="workflow",
-                            resource_id=corr_id,
-                            action="cancel_workflow",
-                            outcome="cancelled",
-                            authorization_decision="allow",
-                            metadata={
-                                "rounds": rounds,
-                                "delegation_count": len(delegations),
-                            },
+                            corr_id=corr_id,
+                            rounds=rounds,
+                            delegation_count=len(delegations),
                         )
                         break
                 if termination_reason == "cancelled":

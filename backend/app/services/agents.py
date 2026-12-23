@@ -64,15 +64,6 @@ def is_workflow_cancelled(correlation_id: str) -> bool:
         return normalized in _CANCELLED_WORKFLOWS
 
 
-def clear_cancelled_workflow(correlation_id: str) -> None:
-    """Remove a single correlation_id from the in-memory cancellation registry."""
-    normalized = correlation_id.strip()
-    if not normalized:
-        return
-    with _CANCELLED_WORKFLOWS_LOCK:
-        _CANCELLED_WORKFLOWS.discard(normalized)
-
-
 def clear_all_cancelled_workflows() -> int:
     """Clear all entries from the in-memory cancellation registry (used on environment reset)."""
     with _CANCELLED_WORKFLOWS_LOCK:
