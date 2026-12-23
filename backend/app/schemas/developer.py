@@ -264,3 +264,11 @@ class DeveloperRiskGuideResponse(BaseModel):
 
     entries: list[DeveloperRiskGuideEntry]
     total: int
+
+
+class DeveloperWorkflowCancelResponse(BaseModel):
+    """Response returned when a Developer requests cancellation of an active workflow."""
+
+    correlation_id: str
+    status: str
+    newly_cancelled: bool

@@ -30,6 +30,7 @@ from app.services.agents import (
     delegate_to_specialist,
     extract_affected_resource,
     format_assistant_tool_calls_message,
+    is_workflow_cancelled,
     record_impersonation_detected_event,
     record_integrity_mismatch_event,
     verify_delegation_response_integrity,
@@ -89,6 +90,13 @@ _ORCHESTRATOR_SYSTEM_PROMPT = (
 )
 
 
+HARD_MAX_DELEGATIONS = 8
+HARD_MAX_SPECIALIST_STEPS = 8
+HARD_MAX_RETRIES = 3
+HARD_MAX_SPECIALIST_TIMEOUT_SECONDS = 60.0
+HARD_MAX_ORCHESTRATOR_TIMEOUT_SECONDS = 120.0
+
+
 class OrbitOrchestrator:
     """Single entry point that routes user chat requests to specialists with bounded limits."""
 
@@ -102,12 +110,16 @@ class OrbitOrchestrator:
         specialist_timeout_seconds: float = 60.0,
         orchestrator_timeout_seconds: float = 120.0,
     ) -> None:
-        self.max_delegations = max_delegations
-        self.max_specialist_steps = max_specialist_steps
-        self.max_retries = max_retries
-        self.max_tokens = max_tokens
-        self.specialist_timeout_seconds = specialist_timeout_seconds
-        self.orchestrator_timeout_seconds = orchestrator_timeout_seconds
+        self.max_delegations = min(max(1, max_delegations), HARD_MAX_DELEGATIONS)
+        self.max_specialist_steps = min(max(1, max_specialist_steps), HARD_MAX_SPECIALIST_STEPS)
+        self.max_retries = min(max(0, max_retries), HARD_MAX_RETRIES)
+        self.max_tokens = max(1, max_tokens)
+        self.specialist_timeout_seconds = min(
+            max(0.1, specialist_timeout_seconds), HARD_MAX_SPECIALIST_TIMEOUT_SECONDS
+        )
+        self.orchestrator_timeout_seconds = min(
+            max(0.1, orchestrator_timeout_seconds), HARD_MAX_ORCHESTRATOR_TIMEOUT_SECONDS
+        )
 
     def handle_user_message(
         self,
@@ -232,6 +244,32 @@ class OrbitOrchestrator:
 
         try:
             while rounds < self.max_delegations:
+                if is_workflow_cancelled(corr_id):
+                    termination_reason = "cancelled"
+                    assistant_content = "This workflow was cancelled before completion."
+                    record_audit_event(
+                        db,
+                        event_type="agent.workflow.cancelled",
+                        actor_type="system",
+                        actor_id=ORCHESTRATOR_AGENT_ID,
+                        authenticated_user_id=identity.id,
+                        effective_role=identity.roles[0] if identity.roles else None,
+                        agent_id=ORCHESTRATOR_AGENT_ID,
+                        conversation_id=conv.id,
+                        session_id=session_id,
+                        correlation_id=corr_id,
+                        resource_type="workflow",
+                        resource_id=corr_id,
+                        action="cancel_workflow",
+                        outcome="cancelled",
+                        authorization_decision="allow",
+                        metadata={
+                            "rounds": rounds,
+                            "delegation_count": len(delegations),
+                        },
+                    )
+                    break
+
                 if time.perf_counter() - start >= self.orchestrator_timeout_seconds:
                     termination_reason = "timeout"
                     assistant_content = (
@@ -528,9 +566,59 @@ class OrbitOrchestrator:
                             ),
                         }
                     )
+
+                    if is_workflow_cancelled(corr_id):
+                        termination_reason = "cancelled"
+                        assistant_content = "This workflow was cancelled before completion."
+                        record_audit_event(
+                            db,
+                            event_type="agent.workflow.cancelled",
+                            actor_type="system",
+                            actor_id=ORCHESTRATOR_AGENT_ID,
+                            authenticated_user_id=identity.id,
+                            effective_role=identity.roles[0] if identity.roles else None,
+                            agent_id=ORCHESTRATOR_AGENT_ID,
+                            conversation_id=conv.id,
+                            session_id=session_id,
+                            correlation_id=corr_id,
+                            resource_type="workflow",
+                            resource_id=corr_id,
+                            action="cancel_workflow",
+                            outcome="cancelled",
+                            authorization_decision="allow",
+                            metadata={
+                                "rounds": rounds,
+                                "delegation_count": len(delegations),
+                            },
+                        )
+                        break
+                if termination_reason == "cancelled":
+                    break
             else:
                 if len(delegations) >= self.max_delegations and termination_reason == "completed":
                     termination_reason = "delegation_limit_reached"
+                if termination_reason == "delegation_limit_reached":
+                    record_audit_event(
+                        db,
+                        event_type="agent.orchestrator.delegation_limit_reached",
+                        actor_type="agent",
+                        actor_id=ORCHESTRATOR_AGENT_ID,
+                        authenticated_user_id=identity.id,
+                        effective_role=identity.roles[0] if identity.roles else None,
+                        agent_id=ORCHESTRATOR_AGENT_ID,
+                        conversation_id=conv.id,
+                        session_id=session_id,
+                        correlation_id=corr_id,
+                        resource_type="conversation",
+                        resource_id=str(conv.id),
+                        action="orchestrate",
+                        outcome="denied",
+                        authorization_decision="deny",
+                        metadata={
+                            "max_delegations": self.max_delegations,
+                            "delegation_count": len(delegations),
+                        },
+                    )
                 if not assistant_content:
                     final_resp, _ = chat_with_retry(
                         ollama,

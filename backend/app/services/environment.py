@@ -24,6 +24,7 @@ from app.db.models import (
     UserRole,
 )
 from app.db.seed import seed_baseline_data
+from app.services.agents import clear_all_cancelled_workflows
 from app.services.audit import record_audit_event
 
 
@@ -75,6 +76,9 @@ def reset_environment(
     )
 
     db.flush()
+
+    # Clear in-memory workflow cancellation state
+    clear_all_cancelled_workflows()
 
     # Restore canonical Acme Technologies baseline
     seed_baseline_data(db)

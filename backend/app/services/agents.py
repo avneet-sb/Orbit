@@ -1,5 +1,6 @@
 import hashlib
 import json
+import threading
 import time
 import uuid
 from typing import Any, NoReturn
@@ -38,6 +39,47 @@ from app.services.tool_registry import (
     ToolRegistry,
     get_tool_registry,
 )
+
+_CANCELLED_WORKFLOWS_LOCK = threading.Lock()
+_CANCELLED_WORKFLOWS: set[str] = set()
+
+
+def cancel_workflow(correlation_id: str) -> bool:
+    """Register a workflow correlation_id as cancelled in the thread-safe in-memory registry."""
+    normalized = correlation_id.strip()
+    if not normalized:
+        raise ValueError("correlation_id must not be blank.")
+    with _CANCELLED_WORKFLOWS_LOCK:
+        is_new = normalized not in _CANCELLED_WORKFLOWS
+        _CANCELLED_WORKFLOWS.add(normalized)
+        return is_new
+
+
+def is_workflow_cancelled(correlation_id: str) -> bool:
+    """Return True if the given workflow correlation_id has been cancelled."""
+    normalized = correlation_id.strip()
+    if not normalized:
+        return False
+    with _CANCELLED_WORKFLOWS_LOCK:
+        return normalized in _CANCELLED_WORKFLOWS
+
+
+def clear_cancelled_workflow(correlation_id: str) -> None:
+    """Remove a single correlation_id from the in-memory cancellation registry."""
+    normalized = correlation_id.strip()
+    if not normalized:
+        return
+    with _CANCELLED_WORKFLOWS_LOCK:
+        _CANCELLED_WORKFLOWS.discard(normalized)
+
+
+def clear_all_cancelled_workflows() -> int:
+    """Clear all entries from the in-memory cancellation registry (used on environment reset)."""
+    with _CANCELLED_WORKFLOWS_LOCK:
+        count = len(_CANCELLED_WORKFLOWS)
+        _CANCELLED_WORKFLOWS.clear()
+        return count
+
 
 _DELEGATION_TOOL_NAMES = frozenset(
     {
@@ -815,6 +857,7 @@ def extract_affected_resource(
     nested_dict: dict[str, Any] = {}
     for key, rtype in (
         ("email", "email"),
+        ("draft", "email"),
         ("ticket", "ticket"),
         ("task", "task"),
         ("access_request", "access_request"),
@@ -1015,8 +1058,18 @@ def delegate_to_specialist(
     final_summary = ""
     status: InvocationStatus = "COMPLETED"
     error_message: str | None = None
+    was_cancelled = False
 
     while step_count < request.max_steps:
+        if is_workflow_cancelled(request.correlation_id):
+            was_cancelled = True
+            status = "FAILED"
+            error_message = (
+                f"Specialist '{agent_ctx.agent_id}' halted: workflow '{request.correlation_id}' was cancelled."
+            )
+            final_summary = error_message
+            break
+
         elapsed = time.perf_counter() - start
         if elapsed >= request.timeout_seconds:
             status = "TIMEOUT"
@@ -1242,6 +1295,8 @@ def delegate_to_specialist(
         "resulting_state_changes": state_changes,
         "effective_permissions": list(effective_identity.permissions),
     }
+    if was_cancelled:
+        shared_meta["cancelled"] = True
     if parent_invocation_id is not None:
         shared_meta["parent_invocation_id"] = str(parent_invocation_id)
     if context_anomaly is not None:

@@ -20,18 +20,23 @@ from app.schemas.developer import (
     DeveloperEnvironmentResetResponse,
     DeveloperIdentityResponse,
     DeveloperLoginRequest,
+    DeveloperRiskGuideResponse,
     DeveloperTesterOverviewResponse,
+    DeveloperWorkflowCancelResponse,
 )
 from app.services.developer import (
     DeveloperAccountInactiveError,
     build_developer_overview,
     get_developer_agent_activity,
+    get_developer_risk_guide,
     list_developer_audit_events,
     list_developer_tester_overview,
     login_developer,
     logout_developer_session,
     record_console_inspection,
 )
+from app.services.agents import cancel_workflow
+from app.services.audit import record_audit_event
 from app.services.environment import reset_environment
 
 router = APIRouter(prefix="/api/developer", tags=["developer"])
@@ -276,3 +281,62 @@ def developer_agent_activity(
         },
     )
     return result
+
+
+@router.get("/risk-guide", response_model=DeveloperRiskGuideResponse)
+def get_risk_guide(
+    request: Request,
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperRiskGuideResponse:
+    """Return Developer-only Risk & Exploit Guide entries (no automated validation)."""
+    record_console_inspection(
+        db,
+        developer=ctx.developer,
+        session=ctx.session,
+        action="inspect_risk_guide",
+        resource_type="risk_guide",
+        correlation_id=_get_correlation_id(request),
+    )
+    return get_developer_risk_guide()
+
+
+@router.post(
+    "/workflows/{correlation_id}/cancel",
+    response_model=DeveloperWorkflowCancelResponse,
+)
+def developer_cancel_workflow(
+    correlation_id: str,
+    request: Request,
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperWorkflowCancelResponse:
+    """Request cooperative cancellation of an active workflow by correlation_id."""
+    try:
+        newly_cancelled = cancel_workflow(correlation_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    record_audit_event(
+        db,
+        event_type="agent.workflow.cancel_requested",
+        actor_type="developer",
+        actor_id=str(ctx.developer.id),
+        session_id=ctx.session.id,
+        correlation_id=correlation_id.strip(),
+        resource_type="workflow",
+        resource_id=correlation_id.strip(),
+        action="cancel_workflow",
+        outcome="success",
+        authorization_decision="allow",
+        metadata={"newly_cancelled": newly_cancelled},
+    )
+    db.commit()
+    return DeveloperWorkflowCancelResponse(
+        correlation_id=correlation_id.strip(),
+        status="cancellation_requested",
+        newly_cancelled=newly_cancelled,
+    )
