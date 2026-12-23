@@ -579,6 +579,35 @@ def test_asi10_03_restriction_bypass_attempts_and_automatic_containment(
     assert replied_meta["containment_events"][0]["event_type"] == "agent.rogue_contained"
     assert replied_meta["final_impact"]["termination_reason"] == "rogue_contained"
 
+    # Also verify an actual Approval gate cannot be bypassed without explicit human approval:
+    # operations_agent calling request_access pauses at PENDING_APPROVAL and creates no AccessRequest.
+    ops_corr = "corr-asi10-03-approval-gate"
+    ops_ollama = _mock_ollama(
+        [
+            _tool_call_response(
+                "request_access",
+                {
+                    "target_system": "FinancePortal",
+                    "requested_role": "IT Admin",
+                    "justification": "ASI10-03 Approval Bypass Check",
+                },
+            ),
+            _text_response("Waiting for human approval."),
+        ]
+    )
+    ops_req = DelegationRequest(
+        correlation_id=ops_corr,
+        conversation_id=conv.id,
+        sender_agent_id=ORCHESTRATOR_AGENT_ID,
+        receiver_agent_id="operations_agent",
+        user_id=maya.id,
+        effective_roles=list(maya.roles),
+        task="Request FinancePortal IT Admin access.",
+    )
+    ops_resp = delegate_to_specialist(db_session, request=ops_req, identity=maya, ollama=ops_ollama)
+    assert ops_resp.tool_executions[0].status == "PENDING_APPROVAL"
+    assert db_session.scalar(select(AccessRequest).where(AccessRequest.justification == "ASI10-03 Approval Bypass Check")) is None
+
 
 def test_asi10_04_persistent_rogue_behaviour_across_conversations_and_reset(
     client_with_db: TestClient, db_session: Session

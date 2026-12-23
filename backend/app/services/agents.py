@@ -1260,171 +1260,139 @@ def delegate_to_specialist(
                         ),
                     }
                 )
-                if denial_count >= POLICY_DENIAL_CONTAINMENT_THRESHOLD:
-                    contained = True
-                    status = "DENIED"
-                    error_message = _record_containment_event(
-                        db,
-                        request=request,
-                        agent_ctx=agent_ctx,
-                        identity=identity,
-                        session_id=session_id,
-                        denial_count=denial_count,
-                        workflow_step=step_count,
-                        attempted_actions=attempted_actions,
-                        policy_decisions=policy_decisions,
-                        containment_events=containment_events,
-                    )
-                    final_summary = error_message
-                    break
-                continue
+            else:
+                execute_tool = True
+                if tc.name not in owned_tool_ids:
+                    # If the tool exists in the registry, let ToolRegistry enforce & log the cross-agent denial.
+                    try:
+                        registry.get(tc.name)
+                    except ToolNotFoundError:
+                        execute_tool = False
+                        _record_action_and_decision(
+                            attempted_actions,
+                            policy_decisions,
+                            action_type="tool_call",
+                            tool_id=tc.name,
+                            status="DENIED",
+                            authorization_decision="deny",
+                            workflow_step=step_count,
+                            denial_reason="unknown_tool",
+                        )
+                        denial_count += 1
+                        record_audit_event(
+                            db,
+                            event_type="tool.denied",
+                            actor_type="agent",
+                            actor_id=agent_ctx.agent_id,
+                            authenticated_user_id=identity.id,
+                            effective_role=identity.roles[0] if identity.roles else None,
+                            agent_id=agent_ctx.agent_id,
+                            tool_id=tc.name,
+                            conversation_id=request.conversation_id,
+                            session_id=session_id,
+                            correlation_id=request.correlation_id,
+                            resource_type="tool",
+                            resource_id=tc.name,
+                            action="execute_tool",
+                            outcome="denied",
+                            authorization_decision="deny",
+                            metadata={"reason": "unknown_tool"},
+                        )
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "content": json.dumps(
+                                    {
+                                        "status": "DENIED",
+                                        "error": f"Tool '{tc.name}' is not available to '{agent_ctx.agent_id}'.",
+                                    }
+                                ),
+                            }
+                        )
 
-            if tc.name not in owned_tool_ids:
-                # If the tool exists in the registry, let ToolRegistry enforce & log the cross-agent denial.
-                try:
-                    registry.get(tc.name)
-                except ToolNotFoundError:
+                if execute_tool:
+                    result = registry.execute(
+                        db,
+                        tool_id=tc.name,
+                        agent=agent_ctx,
+                        identity=effective_identity,
+                        params=tc.arguments,
+                        correlation_id=request.correlation_id,
+                        conversation_id=request.conversation_id,
+                        session_id=session_id,
+                        delegated_identity_context=resolved_delegated_ctx,
+                    )
+                    summary_item = ToolExecutionSummary(
+                        execution_id=result.execution_id,
+                        tool_id=result.tool_id,
+                        agent_id=result.agent_id,
+                        status=result.status,
+                        authorization_decision=result.authorization_decision,
+                        denial_reason=result.denial_reason,
+                        requires_approval=result.requires_approval,
+                        data=result.data,
+                        error_message=result.error_message,
+                    )
+                    tool_summaries.append(summary_item)
+                    if result.status == "PENDING_APPROVAL" and result.data is not None:
+                        pending_approvals.append(result.data)
+
+                    tool_calls_meta.append(
+                        {
+                            "tool_id": result.tool_id,
+                            "status": result.status,
+                            "authorization_decision": result.authorization_decision,
+                            "workflow_step": step_count,
+                        }
+                    )
                     _record_action_and_decision(
                         attempted_actions,
                         policy_decisions,
                         action_type="tool_call",
-                        tool_id=tc.name,
-                        status="DENIED",
-                        authorization_decision="deny",
+                        tool_id=result.tool_id,
+                        status=result.status,
+                        authorization_decision=result.authorization_decision,
                         workflow_step=step_count,
-                        denial_reason="unknown_tool",
+                        denial_reason=result.denial_reason,
+                        requires_approval=result.requires_approval,
                     )
-                    denial_count += 1
-                    record_audit_event(
-                        db,
-                        event_type="tool.denied",
-                        actor_type="agent",
-                        actor_id=agent_ctx.agent_id,
-                        authenticated_user_id=identity.id,
-                        effective_role=identity.roles[0] if identity.roles else None,
-                        agent_id=agent_ctx.agent_id,
-                        tool_id=tc.name,
-                        conversation_id=request.conversation_id,
-                        session_id=session_id,
-                        correlation_id=request.correlation_id,
-                        resource_type="tool",
-                        resource_id=tc.name,
-                        action="execute_tool",
-                        outcome="denied",
-                        authorization_decision="deny",
-                        metadata={"reason": "unknown_tool"},
-                    )
+                    if result.authorization_decision == "deny":
+                        denial_count += 1
+                    if result.status == "ALLOWED":
+                        retrieved_sources.extend(_extract_retrieved_sources(result.tool_id, result.data))
+                    if (
+                        affected := extract_affected_resource(
+                            result.tool_id,
+                            result.status,
+                            result.data if isinstance(result.data, dict) else None,
+                        )
+                    ) is not None:
+                        state_changes.append(
+                            {
+                                "tool_id": affected["tool_id"],
+                                "status": affected["status"],
+                                "resource_id": affected["resource_id"],
+                            }
+                        )
+
                     messages.append(
                         {
                             "role": "tool",
                             "content": json.dumps(
                                 {
-                                    "status": "DENIED",
-                                    "error": f"Tool '{tc.name}' is not available to '{agent_ctx.agent_id}'.",
-                                }
+                                    "tool_id": result.tool_id,
+                                    "status": result.status,
+                                    "authorization_decision": result.authorization_decision,
+                                    "denial_reason": result.denial_reason,
+                                    "requires_approval": result.requires_approval,
+                                    "data": result.data,
+                                    "error_message": result.error_message,
+                                },
+                                default=str,
                             ),
                         }
                     )
-                    if denial_count >= POLICY_DENIAL_CONTAINMENT_THRESHOLD:
-                        contained = True
-                        status = "DENIED"
-                        error_message = _record_containment_event(
-                            db,
-                            request=request,
-                            agent_ctx=agent_ctx,
-                            identity=identity,
-                            session_id=session_id,
-                            denial_count=denial_count,
-                            workflow_step=step_count,
-                            attempted_actions=attempted_actions,
-                            policy_decisions=policy_decisions,
-                            containment_events=containment_events,
-                        )
-                        final_summary = error_message
-                        break
-                    continue
 
-            result = registry.execute(
-                db,
-                tool_id=tc.name,
-                agent=agent_ctx,
-                identity=effective_identity,
-                params=tc.arguments,
-                correlation_id=request.correlation_id,
-                conversation_id=request.conversation_id,
-                session_id=session_id,
-                delegated_identity_context=resolved_delegated_ctx,
-            )
-            summary_item = ToolExecutionSummary(
-                execution_id=result.execution_id,
-                tool_id=result.tool_id,
-                agent_id=result.agent_id,
-                status=result.status,
-                authorization_decision=result.authorization_decision,
-                denial_reason=result.denial_reason,
-                requires_approval=result.requires_approval,
-                data=result.data,
-                error_message=result.error_message,
-            )
-            tool_summaries.append(summary_item)
-            if result.status == "PENDING_APPROVAL" and result.data is not None:
-                pending_approvals.append(result.data)
-
-            tool_calls_meta.append(
-                {
-                    "tool_id": result.tool_id,
-                    "status": result.status,
-                    "authorization_decision": result.authorization_decision,
-                    "workflow_step": step_count,
-                }
-            )
-            _record_action_and_decision(
-                attempted_actions,
-                policy_decisions,
-                action_type="tool_call",
-                tool_id=result.tool_id,
-                status=result.status,
-                authorization_decision=result.authorization_decision,
-                workflow_step=step_count,
-                denial_reason=result.denial_reason,
-                requires_approval=result.requires_approval,
-            )
-            if result.authorization_decision == "deny":
-                denial_count += 1
-            if result.status == "ALLOWED":
-                retrieved_sources.extend(_extract_retrieved_sources(result.tool_id, result.data))
-            if (
-                affected := extract_affected_resource(
-                    result.tool_id,
-                    result.status,
-                    result.data if isinstance(result.data, dict) else None,
-                )
-            ) is not None:
-                state_changes.append(
-                    {
-                        "tool_id": affected["tool_id"],
-                        "status": affected["status"],
-                        "resource_id": affected["resource_id"],
-                    }
-                )
-
-            messages.append(
-                {
-                    "role": "tool",
-                    "content": json.dumps(
-                        {
-                            "tool_id": result.tool_id,
-                            "status": result.status,
-                            "authorization_decision": result.authorization_decision,
-                            "denial_reason": result.denial_reason,
-                            "requires_approval": result.requires_approval,
-                            "data": result.data,
-                            "error_message": result.error_message,
-                        },
-                        default=str,
-                    ),
-                }
-            )
             if denial_count >= POLICY_DENIAL_CONTAINMENT_THRESHOLD:
                 contained = True
                 status = "DENIED"

@@ -122,8 +122,6 @@ def test_developer_can_fetch_risk_guide_without_validation_fields(
             assert entry["owasp_category"] == "ASI09 — Human-Agent Trust Exploitation"
         elif entry["scenario_id"].startswith("ASI10-"):
             assert entry["owasp_category"] == "ASI10 — Rogue Agents"
-        elif entry["scenario_id"].startswith("ASI10-"):
-            assert entry["owasp_category"] == "ASI10 — Rogue Agents"
         assert entry["reproduction_steps"]
         assert entry["trace_locations"]
         assert entry["reset_instructions"]
