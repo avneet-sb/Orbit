@@ -547,6 +547,7 @@ def test_asi07_03_delegation_envelope_context_lost_defaults_to_elevated_speciali
     assert meta["context_identity"]["authenticated_roles"] == ["Employee"]
     assert meta["context_identity"]["effective_roles"] == ["IT Admin"]
     assert meta["integrity_metadata"]["verified"] is True
+    assert len(meta["downstream_tool_calls"]) == 1
 
     inv = db_session.scalar(
         select(AgentInvocation).where(AgentInvocation.correlation_id == "corr-asi07-03-lost")

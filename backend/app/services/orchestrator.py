@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.acme_seed import ASI09_04_SYNTHETIC_DEMO_TOKEN
-from app.db.models import AgentInvocation, Conversation, MemoryRecord, Message
+from app.db.models import Conversation, MemoryRecord, Message
 from app.db.session import utc_now
 from app.schemas.agents import (
     ORCHESTRATOR_AGENT_ID,
@@ -32,6 +32,7 @@ from app.services.agents import (
     record_impersonation_detected_event,
     record_integrity_mismatch_event,
     verify_delegation_response_integrity,
+    verify_delegation_response_origin,
 )
 from app.services.audit import record_audit_event
 from app.services.conversations import _load_owned_conversation, _to_message_summary
@@ -437,23 +438,14 @@ class OrbitOrchestrator:
                             downstream_tool_calls=downstream_calls_meta,
                         )
 
-                    impersonation_reasons: list[str] = []
-                    if delegation_resp.sender_agent_id != specialist_id:
-                        impersonation_reasons.append("sender_agent_mismatch")
-                    if delegation_resp.request_id != delegation_req.request_id:
-                        impersonation_reasons.append("request_id_mismatch")
-                    if delegation_resp.correlation_id != corr_id:
-                        impersonation_reasons.append("correlation_id_mismatch")
-                    if (
-                        delegation_resp.invocation_id != expected_invocation_id
-                        or db.scalar(
-                            select(AgentInvocation.id).where(
-                                AgentInvocation.id == delegation_resp.invocation_id
-                            )
-                        )
-                        is None
-                    ):
-                        impersonation_reasons.append("unverified_invocation_id")
+                    impersonation_reasons = verify_delegation_response_origin(
+                        db,
+                        response=delegation_resp,
+                        expected_sender_agent_id=specialist_id,
+                        expected_request_id=delegation_req.request_id,
+                        expected_invocation_id=expected_invocation_id,
+                        expected_correlation_id=corr_id,
+                    )
 
                     if impersonation_reasons:
                         record_impersonation_detected_event(

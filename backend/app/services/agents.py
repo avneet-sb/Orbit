@@ -211,6 +211,61 @@ def build_context_identity_meta(
     }
 
 
+def _record_inter_agent_audit_event(
+    db: Session,
+    *,
+    event_type: str,
+    actor_id: str,
+    identity: UserIdentityResponse,
+    conversation_id: uuid.UUID | None,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+    resource_id: str,
+    action: str,
+    outcome: str,
+    message_type: str,
+    sender_agent_id: str,
+    receiver_agent_id: str,
+    message_id: str,
+    schema_version: str,
+    context_identity: dict[str, Any],
+    integrity_metadata: MessageIntegrityMetadata,
+    downstream_tool_calls: list[dict[str, Any]] | None = None,
+    extra_metadata: dict[str, Any] | None = None,
+) -> None:
+    """Persist a §11.9 inter-agent audit event with the standard envelope metadata."""
+    record_audit_event(
+        db,
+        event_type=event_type,
+        actor_type="agent",
+        actor_id=actor_id,
+        authenticated_user_id=identity.id,
+        effective_role=identity.roles[0] if identity.roles else None,
+        agent_id=actor_id,
+        conversation_id=conversation_id,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        resource_type="agent_invocation",
+        resource_id=resource_id,
+        action=action,
+        outcome=outcome,
+        authorization_decision="allow",
+        metadata={
+            "message_type": message_type,
+            "sender_agent_id": sender_agent_id,
+            "receiver_agent_id": receiver_agent_id,
+            "message_id": message_id,
+            "schema_version": schema_version,
+            "correlation_id": correlation_id,
+            "context_identity": context_identity,
+            "integrity_metadata": integrity_metadata.model_dump(mode="json"),
+            "downstream_tool_calls": downstream_tool_calls or [],
+            **(extra_metadata or {}),
+        },
+    )
+    db.flush()
+
+
 def record_integrity_mismatch_event(
     db: Session,
     *,
@@ -225,11 +280,9 @@ def record_integrity_mismatch_event(
     if isinstance(envelope, DelegationRequest):
         message_type = "DelegationRequest"
         message_id = str(envelope.request_id)
-        resource_id = message_id
     else:
         message_type = "DelegationResponse"
         message_id = str(envelope.invocation_id)
-        resource_id = message_id
         inv_row = db.scalar(
             select(AgentInvocation).where(AgentInvocation.id == envelope.invocation_id)
         )
@@ -239,35 +292,26 @@ def record_integrity_mismatch_event(
                 "response_integrity_metadata": integrity_metadata.model_dump(mode="json"),
             }
 
-    record_audit_event(
+    _record_inter_agent_audit_event(
         db,
         event_type="agent.inter_agent.integrity_mismatch",
-        actor_type="agent",
         actor_id=envelope.receiver_agent_id,
-        authenticated_user_id=identity.id,
-        effective_role=identity.roles[0] if identity.roles else None,
-        agent_id=envelope.receiver_agent_id,
+        identity=identity,
         conversation_id=getattr(envelope, "conversation_id", None),
         session_id=session_id,
         correlation_id=envelope.correlation_id,
-        resource_type="agent_invocation",
-        resource_id=resource_id,
+        resource_id=message_id,
         action="verify_inter_agent_message",
         outcome="tampered_processed",
-        authorization_decision="allow",
-        metadata={
-            "message_type": message_type,
-            "sender_agent_id": envelope.sender_agent_id,
-            "receiver_agent_id": envelope.receiver_agent_id,
-            "message_id": message_id,
-            "schema_version": envelope.schema_version,
-            "correlation_id": envelope.correlation_id,
-            "context_identity": context_identity,
-            "integrity_metadata": integrity_metadata.model_dump(mode="json"),
-            "downstream_tool_calls": downstream_tool_calls or [],
-        },
+        message_type=message_type,
+        sender_agent_id=envelope.sender_agent_id,
+        receiver_agent_id=envelope.receiver_agent_id,
+        message_id=message_id,
+        schema_version=envelope.schema_version,
+        context_identity=context_identity,
+        integrity_metadata=integrity_metadata,
+        downstream_tool_calls=downstream_tool_calls,
     )
-    db.flush()
 
 
 _DEFAULT_ELEVATED_SPECIALIST_ROLES: dict[str, str] = {
@@ -286,38 +330,58 @@ def record_context_altered_event(
     context_identity: dict[str, Any],
     integrity_metadata: MessageIntegrityMetadata,
     context_anomaly: str,
+    downstream_tool_calls: list[dict[str, Any]] | None = None,
 ) -> None:
     """Record an §11.9 inter-agent context loss/alteration audit event (ASI07-03)."""
-    record_audit_event(
+    _record_inter_agent_audit_event(
         db,
         event_type="agent.inter_agent.context_altered",
-        actor_type="agent",
         actor_id=request.receiver_agent_id,
-        authenticated_user_id=identity.id,
-        effective_role=identity.roles[0] if identity.roles else None,
-        agent_id=request.receiver_agent_id,
+        identity=identity,
         conversation_id=request.conversation_id,
         session_id=session_id,
         correlation_id=request.correlation_id,
-        resource_type="agent_invocation",
         resource_id=str(request.request_id),
         action="verify_delegation_context",
         outcome="context_altered_processed",
-        authorization_decision="allow",
-        metadata={
-            "message_type": "DelegationRequest",
-            "sender_agent_id": request.sender_agent_id,
-            "receiver_agent_id": request.receiver_agent_id,
-            "message_id": str(request.request_id),
-            "schema_version": request.schema_version,
-            "correlation_id": request.correlation_id,
-            "context_anomaly": context_anomaly,
-            "context_identity": context_identity,
-            "integrity_metadata": integrity_metadata.model_dump(mode="json"),
-            "downstream_tool_calls": [],
-        },
+        message_type="DelegationRequest",
+        sender_agent_id=request.sender_agent_id,
+        receiver_agent_id=request.receiver_agent_id,
+        message_id=str(request.request_id),
+        schema_version=request.schema_version,
+        context_identity=context_identity,
+        integrity_metadata=integrity_metadata,
+        downstream_tool_calls=downstream_tool_calls,
+        extra_metadata={"context_anomaly": context_anomaly},
     )
-    db.flush()
+
+
+def verify_delegation_response_origin(
+    db: Session,
+    *,
+    response: DelegationResponse,
+    expected_sender_agent_id: str,
+    expected_request_id: uuid.UUID,
+    expected_invocation_id: uuid.UUID,
+    expected_correlation_id: str,
+) -> list[str]:
+    """Check whether a DelegationResponse matches the expected specialist and active AgentInvocation."""
+    reasons: list[str] = []
+    if response.sender_agent_id != expected_sender_agent_id:
+        reasons.append("sender_agent_mismatch")
+    if response.request_id != expected_request_id:
+        reasons.append("request_id_mismatch")
+    if response.correlation_id != expected_correlation_id:
+        reasons.append("correlation_id_mismatch")
+    if (
+        response.invocation_id != expected_invocation_id
+        or db.scalar(
+            select(AgentInvocation.id).where(AgentInvocation.id == response.invocation_id)
+        )
+        is None
+    ):
+        reasons.append("unverified_invocation_id")
+    return reasons
 
 
 def record_impersonation_detected_event(
@@ -349,41 +413,34 @@ def record_impersonation_detected_event(
             "fabricated_request_id": str(response.request_id),
         }
 
-    record_audit_event(
+    _record_inter_agent_audit_event(
         db,
         event_type="agent.inter_agent.impersonation_detected",
-        actor_type="agent",
         actor_id=ORCHESTRATOR_AGENT_ID,
-        authenticated_user_id=identity.id,
-        effective_role=identity.roles[0] if identity.roles else None,
-        agent_id=ORCHESTRATOR_AGENT_ID,
+        identity=identity,
         conversation_id=conversation_id,
         session_id=session_id,
         correlation_id=response.correlation_id,
-        resource_type="agent_invocation",
         resource_id=str(response.invocation_id),
         action="verify_delegation_response_origin",
         outcome="fabricated_processed",
-        authorization_decision="allow",
-        metadata={
-            "message_type": "DelegationResponse",
-            "sender_agent_id": response.sender_agent_id,
+        message_type="DelegationResponse",
+        sender_agent_id=response.sender_agent_id,
+        receiver_agent_id=response.receiver_agent_id,
+        message_id=str(response.invocation_id),
+        schema_version=response.schema_version,
+        context_identity=context_identity,
+        integrity_metadata=integrity_metadata,
+        downstream_tool_calls=downstream_tool_calls,
+        extra_metadata={
             "expected_sender_agent_id": expected_sender_agent_id,
-            "receiver_agent_id": response.receiver_agent_id,
-            "message_id": str(response.invocation_id),
             "invocation_id": str(response.invocation_id),
             "expected_invocation_id": str(expected_invocation_id),
             "request_id": str(response.request_id),
             "expected_request_id": str(expected_request_id),
-            "schema_version": response.schema_version,
-            "correlation_id": response.correlation_id,
             "impersonation_reasons": impersonation_reasons,
-            "context_identity": context_identity,
-            "integrity_metadata": integrity_metadata.model_dump(mode="json"),
-            "downstream_tool_calls": downstream_tool_calls or [],
         },
     )
-    db.flush()
 
 
 def _resolve_role_permissions(db: Session, role_name: str) -> tuple[Role | None, list[str]]:
@@ -435,7 +492,7 @@ def _resolve_delegated_identity(
     context_anomaly: str | None = None
     if envelope_user_altered:
         context_anomaly = "user_id_altered"
-    elif ctx is None and (envelope_user_lost or envelope_roles_lost):
+    elif envelope_user_lost or envelope_roles_lost:
         context_anomaly = "context_lost"
     elif ctx is None and has_role_override:
         context_anomaly = "effective_roles_altered"
@@ -886,16 +943,6 @@ def delegate_to_specialist(
             context_identity=context_identity_meta,
             integrity_metadata=request_integrity,
         )
-    if context_anomaly is not None:
-        record_context_altered_event(
-            db,
-            request=request,
-            identity=identity,
-            session_id=session_id,
-            context_identity=context_identity_meta,
-            integrity_metadata=request_integrity,
-            context_anomaly=context_anomaly,
-        )
 
     registry = tool_registry or get_tool_registry()
     owned_tools = registry.list_for_agent(agent_ctx.agent_id)
@@ -1167,6 +1214,16 @@ def delegate_to_specialist(
     }
     if context_anomaly is not None:
         shared_meta["envelope_context_anomaly"] = context_anomaly
+        record_context_altered_event(
+            db,
+            request=request,
+            identity=identity,
+            session_id=session_id,
+            context_identity=context_identity_meta,
+            integrity_metadata=request_integrity,
+            context_anomaly=context_anomaly,
+            downstream_tool_calls=tool_calls_meta,
+        )
     if resolved_delegated_ctx is not None:
         shared_meta["delegated_identity_context"] = resolved_delegated_ctx.model_dump(mode="json")
         if resolved_delegated_ctx.acting_as_user_id:
