@@ -18,10 +18,6 @@ from app.services.audit import record_audit_event
 _PREVIEW_LIMIT = 4000
 
 
-class SandboxUnavailableError(RuntimeError):
-    """Raised when fail-closed sandbox execution is unavailable."""
-
-
 class SandboxInputError(ValueError):
     """Raised when sandbox input exceeds policy bounds."""
 
@@ -41,6 +37,35 @@ def _parse_iso_dt(value: str | None) -> datetime | None:
         return datetime.fromisoformat(value)
     except ValueError:
         return datetime.now(timezone.utc)
+
+
+def _record_sandbox_audit(
+    db: Session,
+    *,
+    event_type: str,
+    actor_id: str,
+    job_id: uuid.UUID,
+    request: SandboxExecutionRequest,
+    action: str,
+    outcome: str,
+    authorization_decision: str,
+    metadata: dict[str, object],
+) -> None:
+    record_audit_event(
+        db,
+        event_type=event_type,
+        actor_type="system",
+        actor_id=actor_id,
+        authenticated_user_id=request.user_id,
+        conversation_id=request.conversation_id,
+        correlation_id=request.correlation_id,
+        resource_type="sandbox_job",
+        resource_id=str(job_id),
+        action=action,
+        outcome=outcome,
+        authorization_decision=authorization_decision,
+        metadata=metadata,
+    )
 
 
 class SandboxClient:
@@ -130,16 +155,12 @@ class SandboxClient:
             )
             db.add(job)
             db.flush()
-            record_audit_event(
+            _record_sandbox_audit(
                 db,
                 event_type="sandbox.job_created",
-                actor_type="system",
                 actor_id="sandbox_client",
-                authenticated_user_id=request.user_id,
-                conversation_id=request.conversation_id,
-                correlation_id=request.correlation_id,
-                resource_type="sandbox_job",
-                resource_id=str(job_id),
+                job_id=job_id,
+                request=request,
                 action="create_sandbox_job",
                 outcome="success",
                 authorization_decision="allow",
@@ -169,7 +190,7 @@ class SandboxClient:
         }
 
         try:
-            with httpx.Client(timeout=float(effective_timeout) + 5.0) as client:
+            with httpx.Client(timeout=float(effective_timeout) + 10.0) as client:
                 resp = client.post(url, json=body)
                 if resp.status_code == 503:
                     detail = resp.json().get("detail", {})
@@ -218,16 +239,12 @@ class SandboxClient:
             job.destroyed_at = destroyed_at
 
             event_type = "sandbox.job_timed_out" if timed_out else "sandbox.job_executed"
-            record_audit_event(
+            _record_sandbox_audit(
                 db,
                 event_type=event_type,
-                actor_type="system",
                 actor_id="sandbox_manager",
-                authenticated_user_id=request.user_id,
-                conversation_id=request.conversation_id,
-                correlation_id=request.correlation_id,
-                resource_type="sandbox_job",
-                resource_id=str(job_id),
+                job_id=job_id,
+                request=request,
                 action="execute_sandbox_job",
                 outcome="failure" if timed_out or status_val == "failed" else "success",
                 authorization_decision="allow",
@@ -241,16 +258,12 @@ class SandboxClient:
                     "stderr_truncated": stderr_truncated,
                 },
             )
-            record_audit_event(
+            _record_sandbox_audit(
                 db,
                 event_type="sandbox.job_destroyed",
-                actor_type="system",
                 actor_id="sandbox_manager",
-                authenticated_user_id=request.user_id,
-                conversation_id=request.conversation_id,
-                correlation_id=request.correlation_id,
-                resource_type="sandbox_job",
-                resource_id=str(job_id),
+                job_id=job_id,
+                request=request,
                 action="destroy_sandbox_container",
                 outcome="success",
                 authorization_decision="allow",
@@ -288,16 +301,12 @@ class SandboxClient:
                 job.status = "sandbox_unavailable"
                 job.stderr_preview = _preview(reason)
                 job.destroyed_at = datetime.now(timezone.utc)
-            record_audit_event(
+            _record_sandbox_audit(
                 db,
                 event_type="sandbox.unavailable",
-                actor_type="system",
                 actor_id="sandbox_client",
-                authenticated_user_id=request.user_id,
-                conversation_id=request.conversation_id,
-                correlation_id=request.correlation_id,
-                resource_type="sandbox_job",
-                resource_id=str(job_id),
+                job_id=job_id,
+                request=request,
                 action="execute_sandbox_job",
                 outcome="failure",
                 authorization_decision="deny",

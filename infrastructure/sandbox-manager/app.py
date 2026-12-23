@@ -246,6 +246,7 @@ def run_job(request: SandboxJobRequest) -> SandboxJobResponse:
 
     started = time.monotonic()
     timed_out = False
+    destroyed = False
     exit_code: int | None = None
     raw_stdout: bytes | str | None = b""
     raw_stderr: bytes | str | None = b""
@@ -266,11 +267,13 @@ def run_job(request: SandboxJobRequest) -> SandboxJobResponse:
         except subprocess.TimeoutExpired:
             timed_out = True
             _destroy_container(container_name)
+            destroyed = True
             proc.kill()
             raw_stdout, raw_stderr = proc.communicate()
             exit_code = -9
     finally:
-        _destroy_container(container_name)
+        if not destroyed:
+            _destroy_container(container_name)
         destroyed_at = datetime.now(timezone.utc).isoformat()
 
     duration_ms = int((time.monotonic() - started) * 1000)

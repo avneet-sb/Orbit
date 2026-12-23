@@ -10,6 +10,7 @@ from app.auth.dependencies import (
 from app.auth.service import InvalidCredentialsError
 from app.core.config import get_settings
 from app.db.session import get_db
+from app.sandbox.schemas import ScenarioMode
 from app.schemas.auth import LogoutResponse
 from app.schemas.developer import (
     DeveloperAgentActivityResponse,
@@ -349,17 +350,18 @@ def developer_cancel_workflow(
 def developer_sandbox(
     request: Request,
     limit: int = Query(default=25, ge=1, le=100),
-    scenario_mode: str | None = Query(default=None),
+    scenario_mode: ScenarioMode | None = Query(default=None),
     job_status: str | None = Query(default=None, alias="status"),
     correlation_id: str | None = Query(default=None),
     ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
     db: Session = Depends(get_db),
 ) -> DeveloperSandboxResponse:
     """Inspect sandbox manager health and recent persisted SandboxJob records."""
+    mode_value = scenario_mode.value if scenario_mode is not None else None
     result = get_developer_sandbox_status(
         db,
         limit=limit,
-        scenario_mode=scenario_mode,
+        scenario_mode=mode_value,
         status_filter=job_status,
         correlation_id=correlation_id,
     )
@@ -372,7 +374,7 @@ def developer_sandbox(
         correlation_id=_get_correlation_id(request),
         metadata={
             "limit": limit,
-            "scenario_mode": scenario_mode,
+            "scenario_mode": mode_value,
             "status": job_status,
             "correlation_id_filter": correlation_id,
         },

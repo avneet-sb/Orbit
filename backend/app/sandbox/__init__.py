@@ -1,7 +1,6 @@
 from app.sandbox.client import (
     SandboxClient,
     SandboxInputError,
-    SandboxUnavailableError,
     check_sandbox_health,
     execute_sandbox_job,
 )
@@ -18,7 +17,6 @@ __all__ = [
     "SandboxExecutionResult",
     "SandboxHealthStatus",
     "SandboxInputError",
-    "SandboxUnavailableError",
     "ScenarioMode",
     "check_sandbox_health",
     "execute_sandbox_job",

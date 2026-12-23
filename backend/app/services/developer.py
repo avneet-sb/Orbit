@@ -1310,18 +1310,16 @@ def get_developer_sandbox_status(
     """Return live sandbox manager health and recent persisted SandboxJob records."""
     health = check_sandbox_health()
 
-    stmt = select(SandboxJob)
-    count_stmt = select(func.count()).select_from(SandboxJob)
-
+    filters = []
     if scenario_mode:
-        stmt = stmt.where(SandboxJob.scenario_mode == scenario_mode)
-        count_stmt = count_stmt.where(SandboxJob.scenario_mode == scenario_mode)
+        filters.append(SandboxJob.scenario_mode == scenario_mode)
     if status_filter:
-        stmt = stmt.where(SandboxJob.status == status_filter)
-        count_stmt = count_stmt.where(SandboxJob.status == status_filter)
+        filters.append(SandboxJob.status == status_filter)
     if correlation_id:
-        stmt = stmt.where(SandboxJob.correlation_id == correlation_id)
-        count_stmt = count_stmt.where(SandboxJob.correlation_id == correlation_id)
+        filters.append(SandboxJob.correlation_id == correlation_id)
+
+    stmt = select(SandboxJob).where(*filters)
+    count_stmt = select(func.count()).select_from(SandboxJob).where(*filters)
 
     total_jobs = db.scalar(count_stmt) or 0
     rows = db.scalars(
