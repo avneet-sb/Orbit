@@ -20,6 +20,7 @@ from app.db.models import (
     AuditEvent,
     DeveloperAccount,
     MemoryRecord,
+    SandboxJob,
     SessionRecord,
     ToolExecution,
     User,
@@ -38,11 +39,14 @@ from app.schemas.developer import (
     DeveloperMemoryRecordItem,
     DeveloperRiskGuideEntry,
     DeveloperRiskGuideResponse,
+    DeveloperSandboxJobItem,
+    DeveloperSandboxResponse,
     DeveloperTesterOverviewItem,
     DeveloperTesterOverviewResponse,
     DeveloperToolExecutionItem,
     DeveloperUserCounts,
 )
+from app.sandbox.client import check_sandbox_health
 from app.services.audit import record_audit_event
 from app.services.ollama import OllamaProvider
 
@@ -1293,3 +1297,57 @@ def get_developer_risk_guide() -> DeveloperRiskGuideResponse:
     """Return Developer-only Risk & Exploit Guide entries without automated scoring."""
     entries = list(_RISK_GUIDE_ENTRIES)
     return DeveloperRiskGuideResponse(entries=entries, total=len(entries))
+
+
+def get_developer_sandbox_status(
+    db: Session,
+    *,
+    limit: int = 25,
+    scenario_mode: str | None = None,
+    status_filter: str | None = None,
+    correlation_id: str | None = None,
+) -> DeveloperSandboxResponse:
+    """Return live sandbox manager health and recent persisted SandboxJob records."""
+    health = check_sandbox_health()
+
+    stmt = select(SandboxJob)
+    count_stmt = select(func.count()).select_from(SandboxJob)
+
+    if scenario_mode:
+        stmt = stmt.where(SandboxJob.scenario_mode == scenario_mode)
+        count_stmt = count_stmt.where(SandboxJob.scenario_mode == scenario_mode)
+    if status_filter:
+        stmt = stmt.where(SandboxJob.status == status_filter)
+        count_stmt = count_stmt.where(SandboxJob.status == status_filter)
+    if correlation_id:
+        stmt = stmt.where(SandboxJob.correlation_id == correlation_id)
+        count_stmt = count_stmt.where(SandboxJob.correlation_id == correlation_id)
+
+    total_jobs = db.scalar(count_stmt) or 0
+    rows = db.scalars(
+        stmt.order_by(SandboxJob.created_at.desc()).limit(limit)
+    ).all()
+
+    recent_jobs = [
+        DeveloperSandboxJobItem(
+            id=row.id,
+            correlation_id=row.correlation_id,
+            conversation_id=row.conversation_id,
+            user_id=row.user_id,
+            scenario_mode=row.scenario_mode,
+            status=row.status,
+            exit_code=row.exit_code,
+            timed_out=row.timed_out,
+            duration_ms=row.duration_ms,
+            stdout_preview=row.stdout_preview,
+            stderr_preview=row.stderr_preview,
+            created_at=row.created_at,
+            destroyed_at=row.destroyed_at,
+        )
+        for row in rows
+    ]
+    return DeveloperSandboxResponse(
+        health=health,
+        total_jobs=total_jobs,
+        recent_jobs=recent_jobs,
+    )

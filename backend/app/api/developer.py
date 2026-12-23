@@ -21,6 +21,7 @@ from app.schemas.developer import (
     DeveloperIdentityResponse,
     DeveloperLoginRequest,
     DeveloperRiskGuideResponse,
+    DeveloperSandboxResponse,
     DeveloperTesterOverviewResponse,
     DeveloperWorkflowCancelResponse,
 )
@@ -29,6 +30,7 @@ from app.services.developer import (
     build_developer_overview,
     get_developer_agent_activity,
     get_developer_risk_guide,
+    get_developer_sandbox_status,
     list_developer_audit_events,
     list_developer_tester_overview,
     login_developer,
@@ -341,3 +343,38 @@ def developer_cancel_workflow(
         status="cancellation_requested",
         newly_cancelled=newly_cancelled,
     )
+
+
+@router.get("/sandbox", response_model=DeveloperSandboxResponse)
+def developer_sandbox(
+    request: Request,
+    limit: int = Query(default=25, ge=1, le=100),
+    scenario_mode: str | None = Query(default=None),
+    job_status: str | None = Query(default=None, alias="status"),
+    correlation_id: str | None = Query(default=None),
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperSandboxResponse:
+    """Inspect sandbox manager health and recent persisted SandboxJob records."""
+    result = get_developer_sandbox_status(
+        db,
+        limit=limit,
+        scenario_mode=scenario_mode,
+        status_filter=job_status,
+        correlation_id=correlation_id,
+    )
+    record_console_inspection(
+        db,
+        developer=ctx.developer,
+        session=ctx.session,
+        action="inspect_sandbox",
+        resource_type="sandbox",
+        correlation_id=_get_correlation_id(request),
+        metadata={
+            "limit": limit,
+            "scenario_mode": scenario_mode,
+            "status": job_status,
+            "correlation_id_filter": correlation_id,
+        },
+    )
+    return result

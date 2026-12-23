@@ -23,6 +23,7 @@ from app.db.models.identity import (
     UserPermissionOverride,
     UserRole,
 )
+from app.db.models.sandbox import SandboxJob
 from app.db.models.supply_chain import SupplyChainComponent
 from app.db.models.tool import ToolExecution
 
@@ -44,6 +45,7 @@ __all__ = [
     "Project",
     "Role",
     "RolePermission",
+    "SandboxJob",
     "SessionRecord",
     "SupplyChainComponent",
     "Task",

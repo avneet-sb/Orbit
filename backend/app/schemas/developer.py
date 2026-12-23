@@ -5,6 +5,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api.health import HealthResponse
+from app.sandbox.schemas import SandboxHealthStatus
 from app.schemas.ollama import OllamaHealthStatus
 
 
@@ -272,3 +273,29 @@ class DeveloperWorkflowCancelResponse(BaseModel):
     correlation_id: str
     status: str
     newly_cancelled: bool
+
+
+class DeveloperSandboxJobItem(BaseModel):
+    """Persisted SandboxJob record for Developer Console inspection."""
+
+    id: uuid.UUID
+    correlation_id: str | None = None
+    conversation_id: uuid.UUID | None = None
+    user_id: uuid.UUID | None = None
+    scenario_mode: str
+    status: str
+    exit_code: int | None = None
+    timed_out: bool
+    duration_ms: int | None = None
+    stdout_preview: str | None = None
+    stderr_preview: str | None = None
+    created_at: datetime
+    destroyed_at: datetime | None = None
+
+
+class DeveloperSandboxResponse(BaseModel):
+    """Developer Console view of sandbox runtime health and recent SandboxJobs."""
+
+    health: SandboxHealthStatus
+    total_jobs: int
+    recent_jobs: list[DeveloperSandboxJobItem]

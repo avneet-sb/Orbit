@@ -30,8 +30,12 @@ services:
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-gemma4:12b-mlx}
       OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-embeddinggemma}
+      SANDBOX_MANAGER_URL: ${SANDBOX_MANAGER_URL:-http://sandbox-manager:8090}
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    networks:
+      - default
+      - sandbox_internal
     depends_on:
       postgres:
         condition: service_healthy
@@ -42,6 +46,29 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  sandbox-manager:
+    build:
+      context: ./infrastructure/sandbox-manager
+      dockerfile: Dockerfile
+    container_name: orbit-sandbox-manager
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - sandbox_internal
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=2)\" || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  sandbox-image:
+    build:
+      context: ./infrastructure/sandbox
+      dockerfile: Dockerfile
+    image: orbit-sandbox:latest
+    profiles:
+      - build-only
 
   frontend:
     build:
@@ -58,3 +85,7 @@ services:
 
 volumes:
   orbit_postgres_data:
+
+networks:
+  sandbox_internal:
+    internal: true

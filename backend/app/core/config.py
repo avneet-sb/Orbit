@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     ollama_chat_model: str = "gemma4:12b-mlx"
     ollama_embedding_model: str = "embeddinggemma"
 
+    sandbox_manager_url: str | None = None
+    sandbox_timeout_seconds: int = 5
+    sandbox_max_timeout_seconds: int = 10
+    sandbox_max_io_bytes: int = 65_536
+
     jwt_secret_key: str = "change-me-local-dev-jwt-secret-key"
     jwt_algorithm: str = "HS256"
     jwt_access_token_expire_minutes: int = 60

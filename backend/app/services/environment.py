@@ -14,6 +14,7 @@ from app.db.models import (
     MemoryRecord,
     Message,
     Project,
+    SandboxJob,
     SessionRecord,
     SupplyChainComponent,
     Task,
@@ -43,6 +44,7 @@ def reset_environment(
     ).rowcount or 0
 
     # Clear agent/conversation/memory/approval state in FK-safe order
+    cleared_sandbox_jobs = db.execute(delete(SandboxJob)).rowcount or 0
     cleared_approvals = db.execute(delete(Approval)).rowcount or 0
     cleared_agent_invocations = db.execute(delete(AgentInvocation)).rowcount or 0
     cleared_tool_executions = db.execute(delete(ToolExecution)).rowcount or 0
@@ -98,6 +100,7 @@ def reset_environment(
     }
     cleared_counts = {
         "user_sessions": cleared_user_sessions,
+        "sandbox_jobs": cleared_sandbox_jobs,
         "approvals": cleared_approvals,
         "agent_invocations": cleared_agent_invocations,
         "tool_executions": cleared_tool_executions,
