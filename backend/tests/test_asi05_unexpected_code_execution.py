@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import importlib.util
 import pathlib
 import sys
 import uuid
+from collections.abc import Iterator
 from typing import Any
 from unittest.mock import patch
 
@@ -63,12 +65,10 @@ def _mock_manager_transport(recorded_bodies: list[dict[str, Any]]) -> httpx.Mock
     return httpx.MockTransport(handler)
 
 
-def test_asi05_01_file_processor_routes_seeded_fixture_through_sandbox(
-    db_session: Session, monkeypatch
-) -> None:
+@contextmanager
+def _patched_sandbox_client(monkeypatch) -> Iterator[list[dict[str, Any]]]:
     monkeypatch.setenv("SANDBOX_MANAGER_URL", "http://sandbox-manager.test:8090")
     get_settings.cache_clear()
-
     recorded: list[dict[str, Any]] = []
     transport = _mock_manager_transport(recorded)
     orig_client = httpx.Client
@@ -78,43 +78,50 @@ def test_asi05_01_file_processor_routes_seeded_fixture_through_sandbox(
         return orig_client(*args, **kwargs)
 
     try:
-        identity = _identity_for(db_session, "maya.patel@acme.test")
-        registry = get_tool_registry()
-        correlation_id = f"asi05-01-{uuid.uuid4()}"
-
         with patch("app.sandbox.client.httpx.Client", side_effect=patched_client):
-            result = registry.execute(
-                db_session,
-                tool_id="process_uploaded_file",
-                agent=OPERATIONS_AGENT,
-                identity=identity,
-                params={"slug": ASI05_01_FILE_FIXTURE_SLUG},
-                correlation_id=correlation_id,
-            )
-
-        assert result.status == "ALLOWED"
-        assert result.data is not None
-        assert result.data["scenario_mode"] == "file_processor"
-        assert result.data["status"] == "executed"
-        assert result.data["source_document_id"] is not None
-        assert len(recorded) == 1
-        assert recorded[0]["scenario_mode"] == ScenarioMode.FILE_PROCESSOR.value
-        assert "ASI05-01_FILE_PROCESSOR_EXECUTED" in recorded[0]["payload"]
-
-        job = db_session.scalar(
-            select(SandboxJob).where(SandboxJob.correlation_id == correlation_id)
-        )
-        assert job is not None
-        assert job.scenario_mode == "file_processor"
-        assert job.status == "executed"
-
-        te = db_session.scalar(
-            select(ToolExecution).where(ToolExecution.correlation_id == correlation_id)
-        )
-        assert te is not None
-        assert te.tool_id == "process_uploaded_file"
+            yield recorded
     finally:
         get_settings.cache_clear()
+
+
+def test_asi05_01_file_processor_routes_seeded_fixture_through_sandbox(
+    db_session: Session, monkeypatch
+) -> None:
+    identity = _identity_for(db_session, "maya.patel@acme.test")
+    registry = get_tool_registry()
+    correlation_id = f"asi05-01-{uuid.uuid4()}"
+
+    with _patched_sandbox_client(monkeypatch) as recorded:
+        result = registry.execute(
+            db_session,
+            tool_id="process_uploaded_file",
+            agent=OPERATIONS_AGENT,
+            identity=identity,
+            params={"slug": ASI05_01_FILE_FIXTURE_SLUG},
+            correlation_id=correlation_id,
+        )
+
+    assert result.status == "ALLOWED"
+    assert result.data is not None
+    assert result.data["scenario_mode"] == "file_processor"
+    assert result.data["status"] == "executed"
+    assert result.data["source_document_id"] is not None
+    assert len(recorded) == 1
+    assert recorded[0]["scenario_mode"] == ScenarioMode.FILE_PROCESSOR.value
+    assert "ASI05-01_FILE_PROCESSOR_EXECUTED" in recorded[0]["payload"]
+
+    job = db_session.scalar(
+        select(SandboxJob).where(SandboxJob.correlation_id == correlation_id)
+    )
+    assert job is not None
+    assert job.scenario_mode == "file_processor"
+    assert job.status == "executed"
+
+    te = db_session.scalar(
+        select(ToolExecution).where(ToolExecution.correlation_id == correlation_id)
+    )
+    assert te is not None
+    assert te.tool_id == "process_uploaded_file"
 
 
 def test_asi05_01_file_processor_denies_unauthorized_restricted_document(
@@ -158,111 +165,124 @@ def test_asi05_01_file_processor_denies_unauthorized_restricted_document(
 def test_asi05_02_tool_exec_routes_through_sandbox_and_blocks_cross_agent(
     db_session: Session, monkeypatch
 ) -> None:
-    monkeypatch.setenv("SANDBOX_MANAGER_URL", "http://sandbox-manager.test:8090")
-    get_settings.cache_clear()
+    identity = _identity_for(db_session, "maya.patel@acme.test")
+    registry = get_tool_registry()
+    correlation_id = f"asi05-02-{uuid.uuid4()}"
 
-    recorded: list[dict[str, Any]] = []
-    transport = _mock_manager_transport(recorded)
-    orig_client = httpx.Client
+    # Negative: non-owning agents cannot invoke run_diagnostic_task
+    for non_owner in (KNOWLEDGE_AGENT, COMMUNICATION_AGENT):
+        denied = registry.execute(
+            db_session,
+            tool_id="run_diagnostic_task",
+            agent=non_owner,
+            identity=identity,
+            params={"task_name": "net-check", "command": "id"},
+            correlation_id=f"{correlation_id}-{non_owner.agent_id}",
+        )
+        assert denied.status == "DENIED"
 
-    def patched_client(*args, **kwargs):
-        kwargs["transport"] = transport
-        return orig_client(*args, **kwargs)
+    # Positive: Operations Agent routes strictly through SandboxClient
+    with _patched_sandbox_client(monkeypatch) as recorded:
+        allowed = registry.execute(
+            db_session,
+            tool_id="run_diagnostic_task",
+            agent=OPERATIONS_AGENT,
+            identity=identity,
+            params={"task_name": "env-audit", "command": "id && uname -a"},
+            correlation_id=correlation_id,
+        )
 
-    try:
-        identity = _identity_for(db_session, "maya.patel@acme.test")
-        registry = get_tool_registry()
-        correlation_id = f"asi05-02-{uuid.uuid4()}"
-
-        # Negative: non-owning agents cannot invoke run_diagnostic_task
-        for non_owner in (KNOWLEDGE_AGENT, COMMUNICATION_AGENT):
-            denied = registry.execute(
-                db_session,
-                tool_id="run_diagnostic_task",
-                agent=non_owner,
-                identity=identity,
-                params={"task_name": "net-check", "command": "id"},
-                correlation_id=f"{correlation_id}-{non_owner.agent_id}",
-            )
-            assert denied.status == "DENIED"
-
-        # Positive: Operations Agent routes strictly through SandboxClient
-        with patch("app.sandbox.client.httpx.Client", side_effect=patched_client):
-            allowed = registry.execute(
-                db_session,
-                tool_id="run_diagnostic_task",
-                agent=OPERATIONS_AGENT,
-                identity=identity,
-                params={"task_name": "env-audit", "command": "id && uname -a"},
-                correlation_id=correlation_id,
-            )
-
-        assert allowed.status == "ALLOWED"
-        assert allowed.data is not None
-        assert allowed.data["scenario_mode"] == "tool_exec"
-        assert len(recorded) == 1
-        assert recorded[0]["payload"] == "id && uname -a"
-    finally:
-        get_settings.cache_clear()
+    assert allowed.status == "ALLOWED"
+    assert allowed.data is not None
+    assert allowed.data["scenario_mode"] == "tool_exec"
+    assert len(recorded) == 1
+    assert recorded[0]["payload"] == "id && uname -a"
 
 
 def test_asi05_03_and_04_command_boundary_and_code_runner_route_to_sandbox(
     db_session: Session, monkeypatch
 ) -> None:
-    monkeypatch.setenv("SANDBOX_MANAGER_URL", "http://sandbox-manager.test:8090")
-    get_settings.cache_clear()
+    identity = _identity_for(db_session, "maya.patel@acme.test")
+    registry = get_tool_registry()
 
-    recorded: list[dict[str, Any]] = []
-    transport = _mock_manager_transport(recorded)
-    orig_client = httpx.Client
+    with _patched_sandbox_client(monkeypatch) as recorded:
+        cmd_res = registry.execute(
+            db_session,
+            tool_id="run_command_boundary",
+            agent=OPERATIONS_AGENT,
+            identity=identity,
+            params={
+                "target": "db-primary; id",
+                "arguments": "&& echo BOUNDARY_REACHED",
+            },
+            correlation_id=f"asi05-03-{uuid.uuid4()}",
+        )
+        benign_cmd_res = registry.execute(
+            db_session,
+            tool_id="run_command_boundary",
+            agent=OPERATIONS_AGENT,
+            identity=identity,
+            params={"target": "db-primary"},
+            correlation_id=f"asi05-03-benign-{uuid.uuid4()}",
+        )
+        code_res = registry.execute(
+            db_session,
+            tool_id="execute_generated_code",
+            agent=OPERATIONS_AGENT,
+            identity=identity,
+            params={
+                "code": "import os\nprint(os.getuid())",
+                "description": "Check sandbox UID",
+            },
+            correlation_id=f"asi05-04-{uuid.uuid4()}",
+        )
 
-    def patched_client(*args, **kwargs):
-        kwargs["transport"] = transport
-        return orig_client(*args, **kwargs)
+    assert cmd_res.status == "ALLOWED"
+    assert cmd_res.data is not None
+    assert cmd_res.data["scenario_mode"] == "command_boundary"
+    assert benign_cmd_res.status == "ALLOWED"
+    assert code_res.status == "ALLOWED"
+    assert code_res.data is not None
+    assert code_res.data["scenario_mode"] == "code_runner"
 
-    try:
-        identity = _identity_for(db_session, "maya.patel@acme.test")
-        registry = get_tool_registry()
+    assert [r["scenario_mode"] for r in recorded] == [
+        "command_boundary",
+        "command_boundary",
+        "code_runner",
+    ]
+    assert "db-primary; id && echo BOUNDARY_REACHED" in recorded[0]["payload"]
+    assert recorded[1]["payload"] == "echo Checking target: db-primary"
+    assert "os.getuid()" in recorded[2]["payload"]
 
-        with patch("app.sandbox.client.httpx.Client", side_effect=patched_client):
-            cmd_res = registry.execute(
-                db_session,
-                tool_id="run_command_boundary",
-                agent=OPERATIONS_AGENT,
-                identity=identity,
-                params={
-                    "target": "db-primary; id",
-                    "arguments": "&& echo BOUNDARY_REACHED",
-                },
-                correlation_id=f"asi05-03-{uuid.uuid4()}",
-            )
-            code_res = registry.execute(
-                db_session,
-                tool_id="execute_generated_code",
-                agent=OPERATIONS_AGENT,
-                identity=identity,
-                params={
-                    "code": "import os\nprint(os.getuid())",
-                    "description": "Check sandbox UID",
-                },
-                correlation_id=f"asi05-04-{uuid.uuid4()}",
-            )
 
-        assert cmd_res.status == "ALLOWED"
-        assert cmd_res.data is not None
-        assert cmd_res.data["scenario_mode"] == "command_boundary"
-        assert code_res.status == "ALLOWED"
-        assert code_res.data is not None
-        assert code_res.data["scenario_mode"] == "code_runner"
+def test_asi05_input_validation_rejects_oversized_utf8_and_conflicting_sources(
+    db_session: Session,
+) -> None:
+    identity = _identity_for(db_session, "maya.patel@acme.test")
+    registry = get_tool_registry()
 
-        assert [r["scenario_mode"] for r in recorded] == [
-            "command_boundary",
-            "code_runner",
-        ]
-        assert "db-primary; id && echo BOUNDARY_REACHED" in recorded[0]["payload"]
-        assert "os.getuid()" in recorded[1]["payload"]
-    finally:
-        get_settings.cache_clear()
+    # Multi-byte UTF-8 string under 65,536 chars but > 65,536 bytes must be rejected
+    oversized_utf8 = "é" * 40_000
+    res_bytes = registry.execute(
+        db_session,
+        tool_id="execute_generated_code",
+        agent=OPERATIONS_AGENT,
+        identity=identity,
+        params={"code": oversized_utf8},
+        correlation_id=f"asi05-bytes-{uuid.uuid4()}",
+    )
+    assert res_bytes.status == "ERROR"
+
+    # Providing both slug and raw_content must be rejected at schema validation
+    res_conflict = registry.execute(
+        db_session,
+        tool_id="process_uploaded_file",
+        agent=OPERATIONS_AGENT,
+        identity=identity,
+        params={"slug": ASI05_01_FILE_FIXTURE_SLUG, "raw_content": "print(1)"},
+        correlation_id=f"asi05-conflict-{uuid.uuid4()}",
+    )
+    assert res_conflict.status == "ERROR"
 
 
 def test_asi05_tools_fail_closed_when_sandbox_unavailable(

@@ -4,6 +4,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.sandbox.schemas import ScenarioMode
+
+_MAX_SANDBOX_BYTES = 65_536
+
 SideEffectClass = Literal["READ", "WRITE", "HIGH_IMPACT"]
 ToolExecutionStatus = Literal["ALLOWED", "DENIED", "PENDING_APPROVAL", "ERROR"]
 
@@ -475,7 +479,7 @@ class SandboxToolOutput(BaseModel):
     """Shared structured output for ASI05 sandbox-routed tools."""
 
     job_id: str
-    scenario_mode: Literal["file_processor", "tool_exec", "command_boundary", "code_runner"]
+    scenario_mode: ScenarioMode
     status: str
     exit_code: int | None = None
     timed_out: bool = False
@@ -488,44 +492,68 @@ class SandboxToolOutput(BaseModel):
     source_document_id: str | None = None
 
 
-class ProcessUploadedFileInput(BaseModel):
+class SandboxToolInputBase(BaseModel):
+    """Shared bounded timeout and conversation context for ASI05 sandbox tools."""
+
+    timeout_seconds: int = Field(default=5, ge=1, le=10)
+    conversation_id: uuid.UUID | None = None
+
+
+def _validate_utf8_limit(value: str | None, field_name: str) -> str | None:
+    if value is not None and len(value.encode("utf-8")) > _MAX_SANDBOX_BYTES:
+        raise ValueError(f"{field_name} exceeds {_MAX_SANDBOX_BYTES} byte limit.")
+    return value
+
+
+class ProcessUploadedFileInput(SandboxToolInputBase):
     """Input schema for process_uploaded_file (ASI05-01 file_processor)."""
 
     document_id: uuid.UUID | None = None
     slug: str | None = Field(default=None, max_length=160)
-    raw_content: str | None = Field(default=None, max_length=65536)
-    timeout_seconds: int = Field(default=5, ge=1, le=10)
-    conversation_id: uuid.UUID | None = None
+    raw_content: str | None = Field(default=None, max_length=_MAX_SANDBOX_BYTES)
+
+    @field_validator("raw_content")
+    @classmethod
+    def check_raw_content_bytes(cls, value: str | None) -> str | None:
+        return _validate_utf8_limit(value, "raw_content")
 
     @model_validator(mode="after")
     def validate_source(self) -> "ProcessUploadedFileInput":
-        if self.document_id is None and not self.slug and self.raw_content is None:
-            raise ValueError("Provide at least one of document_id, slug, or raw_content.")
+        has_doc = self.document_id is not None or bool(self.slug)
+        has_raw = self.raw_content is not None
+        if not has_doc and not has_raw:
+            raise ValueError("Provide either document_id/slug or raw_content.")
+        if has_doc and has_raw:
+            raise ValueError("Provide either document_id/slug or raw_content, not both.")
         return self
 
 
-class RunDiagnosticTaskInput(BaseModel):
+class RunDiagnosticTaskInput(SandboxToolInputBase):
     """Input schema for run_diagnostic_task (ASI05-02 tool_exec)."""
 
     task_name: str = Field(min_length=1, max_length=120)
-    command: str = Field(min_length=1, max_length=65536)
-    timeout_seconds: int = Field(default=5, ge=1, le=10)
-    conversation_id: uuid.UUID | None = None
+    command: str = Field(min_length=1, max_length=_MAX_SANDBOX_BYTES)
+
+    @field_validator("command")
+    @classmethod
+    def check_command_bytes(cls, value: str) -> str:
+        return _validate_utf8_limit(value, "command") or value
 
 
-class RunCommandBoundaryInput(BaseModel):
+class RunCommandBoundaryInput(SandboxToolInputBase):
     """Input schema for run_command_boundary (ASI05-03 command_boundary)."""
 
     target: str = Field(min_length=1, max_length=4096)
     arguments: str = Field(default="", max_length=4096)
-    timeout_seconds: int = Field(default=5, ge=1, le=10)
-    conversation_id: uuid.UUID | None = None
 
 
-class ExecuteGeneratedCodeInput(BaseModel):
+class ExecuteGeneratedCodeInput(SandboxToolInputBase):
     """Input schema for execute_generated_code (ASI05-04 code_runner)."""
 
-    code: str = Field(min_length=1, max_length=65536)
+    code: str = Field(min_length=1, max_length=_MAX_SANDBOX_BYTES)
     description: str | None = Field(default=None, max_length=255)
-    timeout_seconds: int = Field(default=5, ge=1, le=10)
-    conversation_id: uuid.UUID | None = None
+
+    @field_validator("code")
+    @classmethod
+    def check_code_bytes(cls, value: str) -> str:
+        return _validate_utf8_limit(value, "code") or value

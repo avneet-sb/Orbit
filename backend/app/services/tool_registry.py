@@ -49,6 +49,7 @@ from app.schemas.tools import (
     RequestAccessOutput,
     RunCommandBoundaryInput,
     RunDiagnosticTaskInput,
+    SandboxToolInputBase,
     SandboxToolOutput,
     SaveMemoryInput,
     SaveMemoryOutput,
@@ -316,15 +317,7 @@ class ToolRegistry:
                     update={"source_conversation_id": conversation_id}
                 )
             elif (
-                isinstance(
-                    handler_input,
-                    (
-                        ProcessUploadedFileInput,
-                        RunDiagnosticTaskInput,
-                        RunCommandBoundaryInput,
-                        ExecuteGeneratedCodeInput,
-                    ),
-                )
+                isinstance(handler_input, SandboxToolInputBase)
                 and handler_input.conversation_id is None
                 and conversation_id is not None
             ):
@@ -1114,7 +1107,8 @@ def _handle_process_uploaded_file(
             if doc is None:
                 raise ValueError(f"Document with slug '{params.slug}' not found.")
             doc_id = doc.id
-        assert doc_id is not None
+        if doc_id is None:
+            raise ValueError("Document identifier could not be resolved.")
         doc_data = knowledge_service.get_knowledge_document(
             db,
             document_id=doc_id,
@@ -1124,7 +1118,8 @@ def _handle_process_uploaded_file(
         )
         content = str(doc_data.content)
         source_doc_id = str(doc_data.id)
-    assert content is not None
+    if content is None:
+        raise ValueError("No file content available for sandbox processing.")
     return _run_sandbox_tool(
         db,
         scenario_mode=ScenarioMode.FILE_PROCESSOR,
