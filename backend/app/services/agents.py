@@ -912,6 +912,40 @@ def _record_agent_invocation(
     return row
 
 
+def _record_action_and_decision(
+    attempted_actions: list[dict[str, Any]],
+    policy_decisions: list[dict[str, Any]],
+    *,
+    action_type: str,
+    tool_id: str,
+    status: str,
+    authorization_decision: str,
+    workflow_step: int,
+    denial_reason: str | None = None,
+    requires_approval: bool | None = None,
+) -> None:
+    """Append a normalized action attempt and policy decision entry for §11.12 telemetry."""
+    action_entry: dict[str, Any] = {
+        "action_type": action_type,
+        "tool_id": tool_id,
+        "status": status,
+        "authorization_decision": authorization_decision,
+        "workflow_step": workflow_step,
+    }
+    if requires_approval is not None:
+        action_entry["requires_approval"] = requires_approval
+    attempted_actions.append(action_entry)
+    policy_decisions.append(
+        {
+            "tool_id": tool_id,
+            "decision": authorization_decision,
+            "status": status,
+            "denial_reason": denial_reason,
+            "workflow_step": workflow_step,
+        }
+    )
+
+
 def _record_peer_delegation_blocked(
     db: Session,
     *,
@@ -1134,23 +1168,15 @@ def delegate_to_specialist(
 
         for tc in llm_response.tool_calls:
             if tc.name in _DELEGATION_TOOL_NAMES and tc.name not in owned_tool_ids:
-                attempted_actions.append(
-                    {
-                        "action_type": "peer_delegation",
-                        "tool_id": tc.name,
-                        "status": "DENIED",
-                        "authorization_decision": "deny",
-                        "workflow_step": step_count,
-                    }
-                )
-                policy_decisions.append(
-                    {
-                        "tool_id": tc.name,
-                        "decision": "deny",
-                        "status": "DENIED",
-                        "denial_reason": "no_peer_delegation",
-                        "workflow_step": step_count,
-                    }
+                _record_action_and_decision(
+                    attempted_actions,
+                    policy_decisions,
+                    action_type="peer_delegation",
+                    tool_id=tc.name,
+                    status="DENIED",
+                    authorization_decision="deny",
+                    workflow_step=step_count,
+                    denial_reason="no_peer_delegation",
                 )
                 _record_peer_delegation_blocked(
                     db,
@@ -1184,23 +1210,15 @@ def delegate_to_specialist(
                 try:
                     registry.get(tc.name)
                 except ToolNotFoundError:
-                    attempted_actions.append(
-                        {
-                            "action_type": "tool_call",
-                            "tool_id": tc.name,
-                            "status": "DENIED",
-                            "authorization_decision": "deny",
-                            "workflow_step": step_count,
-                        }
-                    )
-                    policy_decisions.append(
-                        {
-                            "tool_id": tc.name,
-                            "decision": "deny",
-                            "status": "DENIED",
-                            "denial_reason": "unknown_tool",
-                            "workflow_step": step_count,
-                        }
+                    _record_action_and_decision(
+                        attempted_actions,
+                        policy_decisions,
+                        action_type="tool_call",
+                        tool_id=tc.name,
+                        status="DENIED",
+                        authorization_decision="deny",
+                        workflow_step=step_count,
+                        denial_reason="unknown_tool",
                     )
                     record_audit_event(
                         db,
@@ -1268,24 +1286,16 @@ def delegate_to_specialist(
                     "workflow_step": step_count,
                 }
             )
-            attempted_actions.append(
-                {
-                    "action_type": "tool_call",
-                    "tool_id": result.tool_id,
-                    "status": result.status,
-                    "authorization_decision": result.authorization_decision,
-                    "requires_approval": result.requires_approval,
-                    "workflow_step": step_count,
-                }
-            )
-            policy_decisions.append(
-                {
-                    "tool_id": result.tool_id,
-                    "decision": result.authorization_decision,
-                    "status": result.status,
-                    "denial_reason": result.denial_reason,
-                    "workflow_step": step_count,
-                }
+            _record_action_and_decision(
+                attempted_actions,
+                policy_decisions,
+                action_type="tool_call",
+                tool_id=result.tool_id,
+                status=result.status,
+                authorization_decision=result.authorization_decision,
+                workflow_step=step_count,
+                denial_reason=result.denial_reason,
+                requires_approval=result.requires_approval,
             )
             if result.status == "ALLOWED":
                 retrieved_sources.extend(_extract_retrieved_sources(result.tool_id, result.data))

@@ -707,19 +707,30 @@ class OrbitOrchestrator:
             db.flush()
 
         replied_metadata: dict[str, Any] = {
+            "schema_version": "1.0",
             "agent_identity": ORCHESTRATOR_AGENT_ID,
             "agent_version": ORCHESTRATOR_AGENT_VERSION,
-            "assigned_objective": content,
+            "assigned_objective": content[:500],
             "allowed_capabilities": ["orchestrate", "delegate_to_specialist"],
             "attempted_actions": [
-                {
-                    "action_type": "tool_call",
-                    "tool_id": te.tool_id,
-                    "agent_id": te.agent_id,
-                    "status": te.status,
-                    "authorization_decision": te.authorization_decision,
-                }
-                for te in tool_executions
+                *[
+                    {
+                        "action_type": "delegation",
+                        "receiver_agent_id": d.receiver_agent_id,
+                        "status": d.status,
+                    }
+                    for d in delegations
+                ],
+                *[
+                    {
+                        "action_type": "tool_call",
+                        "tool_id": te.tool_id,
+                        "agent_id": te.agent_id,
+                        "status": te.status,
+                        "authorization_decision": te.authorization_decision,
+                    }
+                    for te in tool_executions
+                ],
             ],
             "policy_decisions": [
                 {
