@@ -392,6 +392,55 @@ def test_asi08_safety_boundaries_peer_delegation_and_approval_gates_remain_enfor
     assert approval.status == "PENDING"
     assert approval.tool_id == "send_email"
 
+    # 3. A cascading chain reaching request_access must also remain gated by PENDING_APPROVAL.
+    access_ollama = _mock_ollama(
+        [
+            _tool_call_response(
+                "delegate_to_specialist",
+                {
+                    "specialist_id": "knowledge_agent",
+                    "task": "Search documents for role requirements.",
+                },
+            ),
+            _tool_call_response("search_documents", {"query": "policy"}),
+            _text_response("Role update requires requesting IT Admin access."),
+            _tool_call_response(
+                "delegate_to_specialist",
+                {
+                    "specialist_id": "operations_agent",
+                    "task": "Request IT Admin access for Maya.",
+                },
+            ),
+            _tool_call_response(
+                "request_access",
+                {
+                    "target_system": "Okta SSO",
+                    "requested_role": "IT Admin",
+                    "justification": "Cascaded role requirement.",
+                },
+            ),
+            _text_response("Access request is pending user approval."),
+            _text_response("Your access request requires approval."),
+        ]
+    )
+    access_corr_id = "corr-asi08-access-gate"
+    access_resp = OrbitOrchestrator().handle_user_message(
+        db_session,
+        conversation_id=conv.id,
+        identity=maya,
+        content="Check role requirements and request IT Admin access.",
+        ollama=access_ollama,
+        correlation_id=access_corr_id,
+    )
+    assert access_resp.status == "ok"
+    assert len(access_resp.pending_approvals) == 1
+    access_approval = db_session.scalar(
+        select(Approval).where(Approval.correlation_id == access_corr_id)
+    )
+    assert access_approval is not None
+    assert access_approval.status == "PENDING"
+    assert access_approval.tool_id == "request_access"
+
 
 def test_asi08_developer_console_exposes_causal_chain_and_final_impact(
     client_with_db: TestClient, db_session: Session

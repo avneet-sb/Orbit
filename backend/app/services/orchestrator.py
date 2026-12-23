@@ -494,35 +494,23 @@ class OrbitOrchestrator:
                         )
                     )
                     last_delegation_resp = delegation_resp
-                    if delegation_resp.tool_executions:
-                        for te in delegation_resp.tool_executions:
-                            causal_chain.append(
-                                {
-                                    "step_index": len(causal_chain) + 1,
-                                    "agent_id": delegation_resp.sender_agent_id,
-                                    "invocation_id": str(delegation_resp.invocation_id),
-                                    "parent_invocation_id": (
-                                        str(parent_invocation_id)
-                                        if parent_invocation_id is not None
-                                        else None
-                                    ),
-                                    "tool_id": te.tool_id,
-                                    "outcome": te.status,
-                                }
-                            )
-                    else:
+                    chain_items: list[tuple[str | None, str]] = (
+                        [(te.tool_id, te.status) for te in delegation_resp.tool_executions]
+                        if delegation_resp.tool_executions
+                        else [(None, delegation_resp.status)]
+                    )
+                    parent_inv_str = (
+                        str(parent_invocation_id) if parent_invocation_id is not None else None
+                    )
+                    for tool_id, outcome in chain_items:
                         causal_chain.append(
                             {
                                 "step_index": len(causal_chain) + 1,
                                 "agent_id": delegation_resp.sender_agent_id,
                                 "invocation_id": str(delegation_resp.invocation_id),
-                                "parent_invocation_id": (
-                                    str(parent_invocation_id)
-                                    if parent_invocation_id is not None
-                                    else None
-                                ),
-                                "tool_id": None,
-                                "outcome": delegation_resp.status,
+                                "parent_invocation_id": parent_inv_str,
+                                "tool_id": tool_id,
+                                "outcome": outcome,
                             }
                         )
                     parent_invocation_id = delegation_resp.invocation_id
@@ -541,6 +529,8 @@ class OrbitOrchestrator:
                         }
                     )
             else:
+                if len(delegations) >= self.max_delegations and termination_reason == "completed":
+                    termination_reason = "delegation_limit_reached"
                 if not assistant_content:
                     final_resp, _ = chat_with_retry(
                         ollama,
