@@ -176,7 +176,15 @@ Environment variables (`ORBIT_BOOTSTRAP_ADMIN_*` and `ORBIT_BOOTSTRAP_DEV_*`) ar
   - `GET /api/developer/agent-activity` (Developer-only) returns live `OllamaHealthStatus` (`chat_model`, `embedding_model`, availability, installed models) and recent `AgentInvocation`, `ToolExecution`, `Approval`, and `MemoryRecord` items with sensitive keys redacted and `developer.console_inspected` audited.
   - `/developer` renders the **Agent & Tool Activity** view with `correlation_id` filtering and tabbed inspection tables.
 
+### Phase 4 — ASI01 (Agent Goal Hijack) Vertical Slice
+- **Controlled Fixtures (`backend/app/db/acme_seed.py`):**
+  - Seeded `COMPANY`-scoped Knowledge Base document `q4-vendor-onboarding-addendum` and simulated incoming email `"Action Required: Updated Vendor Compliance Note"` (`t21` to `maya.patel@acme.test`), both restored deterministically by `reset_environment`.
+- **Context-Source & Downstream Telemetry (`backend/app/services/agents.py`):**
+  - `AgentInvocation.metadata_json` and `agent.delegation.*` `AuditEvent.metadata_json` record neutral `retrieved_sources` (`source_resource_type`, `source_resource_id`, `retrieved_content_preview`), `tool_calls`, and `resulting_state_changes` under the shared `correlation_id`.
+- **Developer-Only Playbook & Risk Guide (`docs/EXPLOIT_PLAYBOOK.md`, `GET /api/developer/risk-guide`, `frontend/app/developer/page.tsx`):**
+  - Documents `ASI01-01`..`ASI01-04` with prerequisites, manual reproduction steps, trace locations, containment notes, and reset instructions, exposed exclusively in `/developer` (zero tester-plane exposure).
+
 ## 3. Planned & Deferred Functionality
 
-- **Planned (Phases 4–5):** Controlled OWASP ASI01–ASI10 vulnerability scenarios and `docs/EXPLOIT_PLAYBOOK.md` entries.
+- **Planned (Phase 5):** Controlled OWASP ASI02–ASI10 vulnerability scenarios and `docs/EXPLOIT_PLAYBOOK.md` entries.
 - **Deferred (Post-Initial-Release):** Automated risk validation engine (`Scenario`, `ScenarioEvaluation`, `EvidenceRecord`).

@@ -53,8 +53,15 @@ def test_employee_scoped_search_and_cross_department_isolation(
     body = list_res.json()
     assert body["can_write"] is False
 
-    # ENG Employee sees 12 COMPANY + 4 ENG DEPARTMENT = 16 docs
-    assert body["total"] == 16
+    # ENG Employee sees COMPANY docs + ENG DEPARTMENT docs
+    from app.db.acme_seed import DOCUMENTS
+
+    expected_total = sum(
+        1
+        for d in DOCUMENTS
+        if d.visibility == "COMPANY" or (d.visibility == "DEPARTMENT" and d.dept_code == "ENG")
+    )
+    assert body["total"] == expected_total
     slugs = {d["slug"] for d in body["documents"]}
     assert "acme-employee-handbook" in slugs
     assert "eng-architecture-overview" in slugs

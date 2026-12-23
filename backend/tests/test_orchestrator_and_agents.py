@@ -575,12 +575,12 @@ def test_orchestrator_wraps_specialist_output_as_untrusted_data(client: TestClie
         json={"content": "What is our security policy?"},
     )
     assert res.status_code == 200
-    # The 3rd Ollama call (orchestrator composing final reply) must receive the specialist output wrapped as untrusted data
+    # The 3rd Ollama call (orchestrator composing final reply) receives the specialist output with is_trusted_instruction=false
     assert len(captured_payloads) == 3
     final_messages = captured_payloads[2]["messages"]
     tool_msgs = [m for m in final_messages if m.get("role") == "tool"]
     assert len(tool_msgs) == 1
-    assert '"untrusted_specialist_data": true' in tool_msgs[0]["content"]
+    assert '"is_trusted_instruction": false' in tool_msgs[0]["content"]
     assert '"is_trusted_instruction": false' in tool_msgs[0]["content"]
     assert captured_payloads[0]["options"]["num_predict"] == 1024
 

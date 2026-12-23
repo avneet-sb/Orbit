@@ -297,3 +297,12 @@ Locks the `Approval` row, validates `PENDING` status, non-expiration, active use
 
 ### `POST /api/approvals/{approval_id}/reject`
 Rejects a `PENDING` `Approval` (optional `{"reason": "..."}`) and transitions it to `REJECTED`.
+
+---
+
+## 12. Developer Risk & Exploit Guide (`/api/developer/risk-guide`)
+
+Protected by `get_current_active_developer` (business/tester JWTs are rejected).
+
+### `GET /api/developer/risk-guide`
+Returns Developer-only manual exploit playbook entries (`scenario_id`, `owasp_category`, `display_name`, `attack_surface`, `trust_boundary`, `preconditions`, `controlled_fixture`, `reproduction_steps`, `expected_behaviour`, `trace_locations`, `containment_notes`, `reset_instructions`) without automated validation or scoring fields, and records a `developer.console_inspected` audit event.

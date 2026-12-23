@@ -19,6 +19,7 @@ node_modules/
 frontend/.next/
 frontend/out/
 frontend/dist/
+*.tsbuildinfo
 npm-debug.log*
 
 # IDEs & OS
@@ -31,3 +32,4 @@ npm-debug.log*
 # Local data / artifacts
 postgres_data/
 *.log
+.scratch/

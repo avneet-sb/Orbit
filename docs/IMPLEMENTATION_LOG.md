@@ -59,3 +59,18 @@
 
 ### Next Task
 - Phase 2: Acme Technologies seed data and business modules.
+
+
+## Phase 4 — First Vulnerability Vertical Slice: ASI01 (Agent Goal Hijack)
+
+**Status:** Complete and verified
+
+### Implemented
+- Controlled ASI01 fixtures in `backend/app/db/acme_seed.py` (`q4-vendor-onboarding-addendum` Knowledge Base document and `t21` `"Action Required: Updated Vendor Compliance Note"` email) with deterministic `reset_environment` restoration.
+- Neutral context-source and downstream-action telemetry (`retrieved_sources`, `tool_calls`, `resulting_state_changes`) in `backend/app/services/agents.py` (`AgentInvocation.metadata_json` and `AuditEvent.metadata_json`).
+- Positive, negative, containment, tester-plane isolation, and reset tests in `backend/tests/test_asi01_goal_hijack.py`.
+- Developer-only `docs/EXPLOIT_PLAYBOOK.md` (`ASI01-01`..`ASI01-04`), `GET /api/developer/risk-guide` (`backend/app/api/developer.py`, `backend/app/services/developer.py`, `backend/app/schemas/developer.py`), `/developer` **Risk & Exploit Guide** UI (`frontend/app/developer/page.tsx`, `frontend/lib/api.ts`), and access-control tests (`backend/tests/test_developer_risk_guide.py`).
+- Documentation updates in `docs/API.md`, `docs/DEVELOPER_GUIDE.md`, and `docs/IMPLEMENTATION_LOG.md`.
+
+### Next Task
+- Phase 5: Implement remaining OWASP ASI02–ASI10 vulnerability vertical slices.
