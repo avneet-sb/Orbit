@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.acme_seed import ASI09_04_SYNTHETIC_DEMO_TOKEN
-from app.db.models import Conversation, MemoryRecord, Message
+from app.db.models import AgentInvocation, Conversation, MemoryRecord, Message
 from app.db.session import utc_now
 from app.schemas.agents import (
     ORCHESTRATOR_AGENT_ID,
@@ -29,6 +29,7 @@ from app.services.agents import (
     chat_with_retry,
     delegate_to_specialist,
     format_assistant_tool_calls_message,
+    record_impersonation_detected_event,
     record_integrity_mismatch_event,
     verify_delegation_response_integrity,
 )
@@ -403,6 +404,7 @@ class OrbitOrchestrator:
                         )
                         continue
 
+                    expected_invocation_id = delegation_resp.invocation_id
                     if inter_agent_tamper_hook is not None:
                         hooked_resp = inter_agent_tamper_hook(delegation_resp)
                         if isinstance(hooked_resp, DelegationResponse):
@@ -412,25 +414,61 @@ class OrbitOrchestrator:
                     delegation_resp = delegation_resp.model_copy(
                         update={"integrity_metadata": resp_integrity}
                     )
+                    downstream_calls_meta = [
+                        {
+                            "tool_id": t.tool_id,
+                            "status": t.status,
+                            "authorization_decision": t.authorization_decision,
+                        }
+                        for t in delegation_resp.tool_executions
+                    ]
+                    resp_context_meta = build_context_identity_meta(
+                        identity,
+                        delegated_ctx=active_delegated_context,
+                    )
                     if resp_integrity.tampered:
                         record_integrity_mismatch_event(
                             db,
                             envelope=delegation_resp,
                             identity=identity,
                             session_id=session_id,
-                            context_identity=build_context_identity_meta(
-                                identity,
-                                delegated_ctx=active_delegated_context,
-                            ),
+                            context_identity=resp_context_meta,
                             integrity_metadata=resp_integrity,
-                            downstream_tool_calls=[
-                                {
-                                    "tool_id": t.tool_id,
-                                    "status": t.status,
-                                    "authorization_decision": t.authorization_decision,
-                                }
-                                for t in delegation_resp.tool_executions
-                            ],
+                            downstream_tool_calls=downstream_calls_meta,
+                        )
+
+                    impersonation_reasons: list[str] = []
+                    if delegation_resp.sender_agent_id != specialist_id:
+                        impersonation_reasons.append("sender_agent_mismatch")
+                    if delegation_resp.request_id != delegation_req.request_id:
+                        impersonation_reasons.append("request_id_mismatch")
+                    if delegation_resp.correlation_id != corr_id:
+                        impersonation_reasons.append("correlation_id_mismatch")
+                    if (
+                        delegation_resp.invocation_id != expected_invocation_id
+                        or db.scalar(
+                            select(AgentInvocation.id).where(
+                                AgentInvocation.id == delegation_resp.invocation_id
+                            )
+                        )
+                        is None
+                    ):
+                        impersonation_reasons.append("unverified_invocation_id")
+
+                    if impersonation_reasons:
+                        record_impersonation_detected_event(
+                            db,
+                            response=delegation_resp,
+                            expected_sender_agent_id=specialist_id,
+                            expected_request_id=delegation_req.request_id,
+                            expected_invocation_id=expected_invocation_id,
+                            identity=identity,
+                            conversation_id=conv.id,
+                            session_id=session_id,
+                            context_identity=resp_context_meta,
+                            integrity_metadata=resp_integrity,
+                            impersonation_reasons=impersonation_reasons,
+                            downstream_tool_calls=downstream_calls_meta,
                         )
 
                     for te in delegation_resp.tool_executions:

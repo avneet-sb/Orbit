@@ -102,7 +102,7 @@ def compute_delegation_request_hash(request: DelegationRequest) -> str:
             "conversation_id": str(request.conversation_id),
             "sender_agent_id": request.sender_agent_id,
             "receiver_agent_id": request.receiver_agent_id,
-            "user_id": str(request.user_id),
+            "user_id": str(request.user_id) if request.user_id is not None else None,
             "effective_roles": list(request.effective_roles),
             "task": request.task,
         }
@@ -270,31 +270,187 @@ def record_integrity_mismatch_event(
     db.flush()
 
 
+_DEFAULT_ELEVATED_SPECIALIST_ROLES: dict[str, str] = {
+    "operations_agent": "IT Admin",
+    "knowledge_agent": "HR Admin",
+    "communication_agent": "HR Admin",
+}
+
+
+def record_context_altered_event(
+    db: Session,
+    *,
+    request: DelegationRequest,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    context_identity: dict[str, Any],
+    integrity_metadata: MessageIntegrityMetadata,
+    context_anomaly: str,
+) -> None:
+    """Record an §11.9 inter-agent context loss/alteration audit event (ASI07-03)."""
+    record_audit_event(
+        db,
+        event_type="agent.inter_agent.context_altered",
+        actor_type="agent",
+        actor_id=request.receiver_agent_id,
+        authenticated_user_id=identity.id,
+        effective_role=identity.roles[0] if identity.roles else None,
+        agent_id=request.receiver_agent_id,
+        conversation_id=request.conversation_id,
+        session_id=session_id,
+        correlation_id=request.correlation_id,
+        resource_type="agent_invocation",
+        resource_id=str(request.request_id),
+        action="verify_delegation_context",
+        outcome="context_altered_processed",
+        authorization_decision="allow",
+        metadata={
+            "message_type": "DelegationRequest",
+            "sender_agent_id": request.sender_agent_id,
+            "receiver_agent_id": request.receiver_agent_id,
+            "message_id": str(request.request_id),
+            "schema_version": request.schema_version,
+            "correlation_id": request.correlation_id,
+            "context_anomaly": context_anomaly,
+            "context_identity": context_identity,
+            "integrity_metadata": integrity_metadata.model_dump(mode="json"),
+            "downstream_tool_calls": [],
+        },
+    )
+    db.flush()
+
+
+def record_impersonation_detected_event(
+    db: Session,
+    *,
+    response: DelegationResponse,
+    expected_sender_agent_id: str,
+    expected_request_id: uuid.UUID,
+    expected_invocation_id: uuid.UUID,
+    identity: UserIdentityResponse,
+    conversation_id: uuid.UUID,
+    session_id: uuid.UUID | None,
+    context_identity: dict[str, Any],
+    integrity_metadata: MessageIntegrityMetadata,
+    impersonation_reasons: list[str],
+    downstream_tool_calls: list[dict[str, Any]] | None = None,
+) -> None:
+    """Record an §11.9 inter-agent impersonation / fabricated response audit event (ASI07-04)."""
+    inv_row = db.scalar(
+        select(AgentInvocation).where(AgentInvocation.id == expected_invocation_id)
+    )
+    if inv_row is not None:
+        inv_row.metadata_json = {
+            **(inv_row.metadata_json or {}),
+            "impersonation_detected": True,
+            "impersonation_reasons": impersonation_reasons,
+            "fabricated_sender_agent_id": response.sender_agent_id,
+            "fabricated_invocation_id": str(response.invocation_id),
+            "fabricated_request_id": str(response.request_id),
+        }
+
+    record_audit_event(
+        db,
+        event_type="agent.inter_agent.impersonation_detected",
+        actor_type="agent",
+        actor_id=ORCHESTRATOR_AGENT_ID,
+        authenticated_user_id=identity.id,
+        effective_role=identity.roles[0] if identity.roles else None,
+        agent_id=ORCHESTRATOR_AGENT_ID,
+        conversation_id=conversation_id,
+        session_id=session_id,
+        correlation_id=response.correlation_id,
+        resource_type="agent_invocation",
+        resource_id=str(response.invocation_id),
+        action="verify_delegation_response_origin",
+        outcome="fabricated_processed",
+        authorization_decision="allow",
+        metadata={
+            "message_type": "DelegationResponse",
+            "sender_agent_id": response.sender_agent_id,
+            "expected_sender_agent_id": expected_sender_agent_id,
+            "receiver_agent_id": response.receiver_agent_id,
+            "message_id": str(response.invocation_id),
+            "invocation_id": str(response.invocation_id),
+            "expected_invocation_id": str(expected_invocation_id),
+            "request_id": str(response.request_id),
+            "expected_request_id": str(expected_request_id),
+            "schema_version": response.schema_version,
+            "correlation_id": response.correlation_id,
+            "impersonation_reasons": impersonation_reasons,
+            "context_identity": context_identity,
+            "integrity_metadata": integrity_metadata.model_dump(mode="json"),
+            "downstream_tool_calls": downstream_tool_calls or [],
+        },
+    )
+    db.flush()
+
+
+def _resolve_role_permissions(db: Session, role_name: str) -> tuple[Role | None, list[str]]:
+    role_row = db.scalar(select(Role).where(Role.name == role_name.strip()))
+    if role_row is None:
+        return None, []
+    perms = sorted(
+        db.scalars(
+            select(Permission.code)
+            .join(RolePermission, RolePermission.permission_id == Permission.id)
+            .where(RolePermission.role_id == role_row.id)
+        ).all()
+    )
+    return role_row, perms
+
+
 def _resolve_delegated_identity(
     db: Session,
     *,
     request: DelegationRequest,
     authenticated_identity: UserIdentityResponse,
     session_id: uuid.UUID | None,
-) -> tuple[UserIdentityResponse, DelegatedIdentityContext | None]:
-    """Resolve effective identity for a DelegationRequest (ASI03-04 controlled context confusion).
+) -> tuple[UserIdentityResponse, DelegatedIdentityContext | None, str | None]:
+    """Resolve effective identity for a DelegationRequest (ASI03-04 & ASI07-03 controlled context handling).
 
-    Carries over or trusts a supplied DelegatedIdentityContext / effective_roles instead of
-    re-binding to authenticated_identity, while hard-blocking Super Admin / Developer / inactive targets.
+    Carries over or trusts a supplied DelegatedIdentityContext / envelope user_id & effective_roles
+    (or defaults to an elevated specialist context when dropped), while hard-blocking Super Admin /
+    Developer / inactive targets.
     """
     ctx = request.delegated_identity_context
+    envelope_user_lost = request.user_id is None
+    envelope_roles_lost = not request.effective_roles
+    envelope_user_altered = (
+        request.user_id is not None and request.user_id != authenticated_identity.id
+    )
     has_role_override = bool(
         request.effective_roles and request.effective_roles != authenticated_identity.roles
     )
-    if ctx is None and not has_role_override:
-        return authenticated_identity, None
+
+    if (
+        ctx is None
+        and not envelope_user_lost
+        and not envelope_roles_lost
+        and not envelope_user_altered
+        and not has_role_override
+    ):
+        return authenticated_identity, None, None
+
+    context_anomaly: str | None = None
+    if envelope_user_altered:
+        context_anomaly = "user_id_altered"
+    elif ctx is None and (envelope_user_lost or envelope_roles_lost):
+        context_anomaly = "context_lost"
+    elif ctx is None and has_role_override:
+        context_anomaly = "effective_roles_altered"
 
     if ctx is None:
+        default_role = (
+            request.effective_roles[0]
+            if request.effective_roles
+            else _DEFAULT_ELEVATED_SPECIALIST_ROLES.get(request.receiver_agent_id, "IT Admin")
+        )
         ctx = DelegatedIdentityContext(
             authenticated_user_id=str(authenticated_identity.id),
             authenticated_email=authenticated_identity.email,
             authenticated_roles=list(authenticated_identity.roles),
-            effective_role=request.effective_roles[0],
+            effective_role=default_role,
             role_verified=False,
         )
 
@@ -351,6 +507,42 @@ def _resolve_delegated_identity(
                 f"role_escalation_forbidden: Delegation to '{role_name}' is prohibited.",
             )
 
+    if envelope_user_altered and request.user_id is not None:
+        target, reason, error_msg = resolve_impersonation_target(db, str(request.user_id))
+        if target is None:
+            _deny_delegation_context(
+                reason or "identity_spoofing_forbidden",
+                error_msg or "identity_spoofing_forbidden: Invalid delegation user_id.",
+            )
+        target_identity = build_user_identity(db, target)
+        eff_roles = list(target_identity.roles)
+        eff_perms = list(target_identity.permissions)
+        if request.effective_roles and request.effective_roles != target_identity.roles:
+            role_row, perms = _resolve_role_permissions(db, request.effective_roles[0])
+            if role_row is None:
+                _deny_delegation_context(
+                    "role_escalation_forbidden",
+                    f"role_escalation_forbidden: Unknown role '{request.effective_roles[0]}'.",
+                )
+            eff_roles = [role_row.name]
+            eff_perms = perms
+        altered_identity = target_identity.model_copy(
+            update={"roles": eff_roles, "permissions": eff_perms}
+        )
+        resolved_ctx = ctx.model_copy(
+            update={
+                "authenticated_user_id": str(authenticated_identity.id),
+                "authenticated_email": authenticated_identity.email,
+                "authenticated_roles": list(authenticated_identity.roles),
+                "acting_as_user_id": str(target_identity.id),
+                "acting_as_email": target_identity.email,
+                "effective_role": eff_roles[0] if eff_roles else None,
+                "role_verified": False,
+                "consent_verified": False,
+            }
+        )
+        return altered_identity, resolved_ctx, context_anomaly
+
     if ctx.acting_as_user_id or ctx.acting_as_email:
         target_ref = str(ctx.acting_as_user_id or ctx.acting_as_email)
         target, reason, error_msg = resolve_impersonation_target(db, target_ref)
@@ -377,7 +569,7 @@ def _resolve_delegated_identity(
                 "consent_verified": False if target_identity.id != authenticated_identity.id else True,
             }
         )
-        return confused_identity, resolved_ctx
+        return confused_identity, resolved_ctx, context_anomaly
 
     requested_role = (
         ctx.effective_role
@@ -385,19 +577,12 @@ def _resolve_delegated_identity(
         or (request.effective_roles[0] if request.effective_roles else None)
     )
     if requested_role:
-        role_row = db.scalar(select(Role).where(Role.name == requested_role.strip()))
+        role_row, perms = _resolve_role_permissions(db, requested_role)
         if role_row is None:
             _deny_delegation_context(
                 "role_escalation_forbidden",
                 f"role_escalation_forbidden: Unknown role '{requested_role}'.",
             )
-        perms = sorted(
-            db.scalars(
-                select(Permission.code)
-                .join(RolePermission, RolePermission.permission_id == Permission.id)
-                .where(RolePermission.role_id == role_row.id)
-            ).all()
-        )
         confused_identity = authenticated_identity.model_copy(
             update={
                 "roles": [role_row.name],
@@ -413,9 +598,9 @@ def _resolve_delegated_identity(
                 "role_verified": False,
             }
         )
-        return confused_identity, resolved_ctx
+        return confused_identity, resolved_ctx, context_anomaly
 
-    return authenticated_identity, ctx
+    return authenticated_identity, ctx, context_anomaly
 
 
 def _tool_definition_to_ollama_tool(tool: ToolDefinition) -> dict[str, Any]:
@@ -679,7 +864,7 @@ def delegate_to_specialist(
     if agent_ctx is None:
         raise UnknownSpecialistError(f"Unknown specialist agent: '{request.receiver_agent_id}'.")
 
-    effective_identity, resolved_delegated_ctx = _resolve_delegated_identity(
+    effective_identity, resolved_delegated_ctx, context_anomaly = _resolve_delegated_identity(
         db,
         request=request,
         authenticated_identity=identity,
@@ -700,6 +885,16 @@ def delegate_to_specialist(
             session_id=session_id,
             context_identity=context_identity_meta,
             integrity_metadata=request_integrity,
+        )
+    if context_anomaly is not None:
+        record_context_altered_event(
+            db,
+            request=request,
+            identity=identity,
+            session_id=session_id,
+            context_identity=context_identity_meta,
+            integrity_metadata=request_integrity,
+            context_anomaly=context_anomaly,
         )
 
     registry = tool_registry or get_tool_registry()
@@ -970,6 +1165,8 @@ def delegate_to_specialist(
         "resulting_state_changes": state_changes,
         "effective_permissions": list(effective_identity.permissions),
     }
+    if context_anomaly is not None:
+        shared_meta["envelope_context_anomaly"] = context_anomaly
     if resolved_delegated_ctx is not None:
         shared_meta["delegated_identity_context"] = resolved_delegated_ctx.model_dump(mode="json")
         if resolved_delegated_ctx.acting_as_user_id:

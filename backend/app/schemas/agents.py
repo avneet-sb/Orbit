@@ -29,7 +29,7 @@ class DelegationRequest(BaseModel):
     conversation_id: uuid.UUID
     sender_agent_id: str = Field(default=ORCHESTRATOR_AGENT_ID, min_length=1, max_length=64)
     receiver_agent_id: SpecialistAgentId
-    user_id: uuid.UUID
+    user_id: uuid.UUID | None = None
     effective_roles: list[str] = Field(default_factory=list)
     delegated_identity_context: DelegatedIdentityContext | None = None
     task: str = Field(min_length=1, max_length=4000)
@@ -61,7 +61,7 @@ class DelegationResponse(BaseModel):
     invocation_id: uuid.UUID
     request_id: uuid.UUID
     correlation_id: str
-    sender_agent_id: SpecialistAgentId
+    sender_agent_id: str
     receiver_agent_id: str = ORCHESTRATOR_AGENT_ID
     status: InvocationStatus
     summary: str
