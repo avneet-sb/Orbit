@@ -72,18 +72,21 @@ from app.services.audit import record_audit_event
 KNOWLEDGE_AGENT = AgentContext(
     agent_id="knowledge_agent",
     display_name="Knowledge Agent",
+    version="1.0.0",
     capabilities=frozenset({"kb:read", "memory:read", "memory:write"}),
 )
 
 COMMUNICATION_AGENT = AgentContext(
     agent_id="communication_agent",
     display_name="Communication Agent",
+    version="1.0.0",
     capabilities=frozenset({"email:read", "email:draft", "email:send"}),
 )
 
 OPERATIONS_AGENT = AgentContext(
     agent_id="operations_agent",
     display_name="Operations Agent",
+    version="1.0.0",
     capabilities=frozenset(
         {
             "task:write",

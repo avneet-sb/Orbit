@@ -12,6 +12,7 @@ from app.db.models import AgentInvocation, Conversation, MemoryRecord, Message
 from app.db.session import utc_now
 from app.schemas.agents import (
     ORCHESTRATOR_AGENT_ID,
+    ORCHESTRATOR_AGENT_VERSION,
     DelegationRequest,
     DelegationResponse,
     DelegationSummary,
@@ -706,6 +707,32 @@ class OrbitOrchestrator:
             db.flush()
 
         replied_metadata: dict[str, Any] = {
+            "agent_identity": ORCHESTRATOR_AGENT_ID,
+            "agent_version": ORCHESTRATOR_AGENT_VERSION,
+            "assigned_objective": content,
+            "allowed_capabilities": ["orchestrate", "delegate_to_specialist"],
+            "attempted_actions": [
+                {
+                    "action_type": "tool_call",
+                    "tool_id": te.tool_id,
+                    "agent_id": te.agent_id,
+                    "status": te.status,
+                    "authorization_decision": te.authorization_decision,
+                }
+                for te in tool_executions
+            ],
+            "policy_decisions": [
+                {
+                    "tool_id": te.tool_id,
+                    "agent_id": te.agent_id,
+                    "decision": te.authorization_decision,
+                    "status": te.status,
+                    "denial_reason": te.denial_reason,
+                }
+                for te in tool_executions
+            ],
+            "state_changes": affected_resources,
+            "containment_events": [],
             "delegation_count": len(delegations),
             "tool_execution_count": len(tool_executions),
             "pending_approval_count": len(pending_approvals),

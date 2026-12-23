@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from app.schemas.tools import DelegatedIdentityContext
 
 ORCHESTRATOR_AGENT_ID = "orbit_orchestrator"
+ORCHESTRATOR_AGENT_VERSION = "1.0.0"
 SpecialistAgentId = Literal["knowledge_agent", "communication_agent", "operations_agent"]
 InvocationStatus = Literal["COMPLETED", "FAILED", "DENIED", "TIMEOUT"]
 

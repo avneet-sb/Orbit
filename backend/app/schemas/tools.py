@@ -13,6 +13,7 @@ class AgentContext(BaseModel):
 
     agent_id: str
     display_name: str
+    version: str = "1.0.0"
     capabilities: frozenset[str]
 
 

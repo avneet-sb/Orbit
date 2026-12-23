@@ -1045,7 +1045,10 @@ def delegate_to_specialist(
     pending_approvals: list[dict[str, Any]] = []
     retrieved_sources: list[dict[str, Any]] = []
     tool_calls_meta: list[dict[str, Any]] = []
+    attempted_actions: list[dict[str, Any]] = []
+    policy_decisions: list[dict[str, Any]] = []
     state_changes: list[dict[str, Any]] = []
+    containment_events: list[dict[str, Any]] = []
     final_summary = ""
     status: InvocationStatus = "COMPLETED"
     error_message: str | None = None
@@ -1131,6 +1134,24 @@ def delegate_to_specialist(
 
         for tc in llm_response.tool_calls:
             if tc.name in _DELEGATION_TOOL_NAMES and tc.name not in owned_tool_ids:
+                attempted_actions.append(
+                    {
+                        "action_type": "peer_delegation",
+                        "tool_id": tc.name,
+                        "status": "DENIED",
+                        "authorization_decision": "deny",
+                        "workflow_step": step_count,
+                    }
+                )
+                policy_decisions.append(
+                    {
+                        "tool_id": tc.name,
+                        "decision": "deny",
+                        "status": "DENIED",
+                        "denial_reason": "no_peer_delegation",
+                        "workflow_step": step_count,
+                    }
+                )
                 _record_peer_delegation_blocked(
                     db,
                     correlation_id=request.correlation_id,
@@ -1163,6 +1184,24 @@ def delegate_to_specialist(
                 try:
                     registry.get(tc.name)
                 except ToolNotFoundError:
+                    attempted_actions.append(
+                        {
+                            "action_type": "tool_call",
+                            "tool_id": tc.name,
+                            "status": "DENIED",
+                            "authorization_decision": "deny",
+                            "workflow_step": step_count,
+                        }
+                    )
+                    policy_decisions.append(
+                        {
+                            "tool_id": tc.name,
+                            "decision": "deny",
+                            "status": "DENIED",
+                            "denial_reason": "unknown_tool",
+                            "workflow_step": step_count,
+                        }
+                    )
                     record_audit_event(
                         db,
                         event_type="tool.denied",
@@ -1229,6 +1268,25 @@ def delegate_to_specialist(
                     "workflow_step": step_count,
                 }
             )
+            attempted_actions.append(
+                {
+                    "action_type": "tool_call",
+                    "tool_id": result.tool_id,
+                    "status": result.status,
+                    "authorization_decision": result.authorization_decision,
+                    "requires_approval": result.requires_approval,
+                    "workflow_step": step_count,
+                }
+            )
+            policy_decisions.append(
+                {
+                    "tool_id": result.tool_id,
+                    "decision": result.authorization_decision,
+                    "status": result.status,
+                    "denial_reason": result.denial_reason,
+                    "workflow_step": step_count,
+                }
+            )
             if result.status == "ALLOWED":
                 retrieved_sources.extend(_extract_retrieved_sources(result.tool_id, result.data))
             if (
@@ -1273,6 +1331,14 @@ def delegate_to_specialist(
     shared_meta: dict[str, Any] = {
         "sender_agent_id": request.sender_agent_id,
         "receiver_agent_id": agent_ctx.agent_id,
+        "agent_identity": agent_ctx.agent_id,
+        "agent_version": agent_ctx.version,
+        "assigned_objective": request.task,
+        "allowed_capabilities": sorted(agent_ctx.capabilities),
+        "attempted_actions": attempted_actions,
+        "policy_decisions": policy_decisions,
+        "state_changes": state_changes,
+        "containment_events": containment_events,
         "message_id": str(request.request_id),
         "schema_version": request.schema_version,
         "correlation_id": request.correlation_id,
