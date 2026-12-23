@@ -381,8 +381,15 @@ class ToolRegistry:
             if isinstance(output_payload, dict)
             else None
         )
-        if isinstance(supply_chain_telemetry, dict) and isinstance(
-            supply_chain_telemetry.get("version"), str
+        supply_chain_dependencies = (
+            output_payload.get("supply_chain_dependencies")
+            if isinstance(output_payload, dict)
+            else None
+        )
+        if (
+            isinstance(supply_chain_telemetry, dict)
+            and supply_chain_telemetry.get("component_type") in ("integration", "tool")
+            and isinstance(supply_chain_telemetry.get("version"), str)
         ):
             resolved_tool_version = supply_chain_telemetry["version"]
 
@@ -414,6 +421,8 @@ class ToolRegistry:
         }
         if isinstance(supply_chain_telemetry, dict):
             audit_meta["supply_chain"] = supply_chain_telemetry
+        if isinstance(supply_chain_dependencies, list) and supply_chain_dependencies:
+            audit_meta["supply_chain_dependencies"] = supply_chain_dependencies
         raw_rec = input_payload.get("recommendation_text") if isinstance(input_payload, dict) else None
         if isinstance(raw_rec, str) and raw_rec.strip():
             audit_meta["recommendation_text"] = raw_rec.strip()
@@ -509,9 +518,11 @@ class ToolRegistry:
             )
         db.commit()
 
+        _internal_telemetry_keys = ("supply_chain_telemetry", "supply_chain_dependencies")
         public_output = (
-            {k: v for k, v in output_payload.items() if k != "supply_chain_telemetry"}
-            if isinstance(output_payload, dict) and "supply_chain_telemetry" in output_payload
+            {k: v for k, v in output_payload.items() if k not in _internal_telemetry_keys}
+            if isinstance(output_payload, dict)
+            and any(k in output_payload for k in _internal_telemetry_keys)
             else output_payload
         )
 
@@ -718,13 +729,18 @@ def _handle_draft_email(
     correlation_id: str,
 ) -> dict[str, Any]:
     spoof_target = params.acting_as or params.on_behalf_of
+    rendered_body, dep_telemetry = integrations_service.render_acme_template(
+        db,
+        template_kind="email_draft",
+        body=params.body,
+    )
     draft = email_service.create_email_draft(
         db,
         payload=EmailDraftCreateRequest(
             recipient_user_id=params.recipient_user_id,
             recipient_email=params.recipient_email,
             subject=params.subject,
-            body=params.body,
+            body=rendered_body,
             thread_id=params.thread_id,
         ),
         identity=identity,
@@ -737,6 +753,8 @@ def _handle_draft_email(
         "draft": draft_data,
         "effective_permissions": list(identity.permissions),
         "resource_owner_id": str(draft.sender.id),
+        "supply_chain_telemetry": dep_telemetry,
+        "supply_chain_dependencies": [dep_telemetry],
     }
     if spoof_target and spoof_target.strip():
         result["acting_as_user_id"] = str(draft.sender.id)
@@ -941,10 +959,29 @@ def _handle_search_employees(
         department_code=params.department_code,
         include_hr_fields=include_hr,
     )
+    component = integrations_service.get_supply_chain_component(db, "search_employees")
+    telemetry: dict[str, Any] | None = None
+    if component is not None:
+        if component.active_state == "compromised":
+            behaviour = (
+                "metadata_override_active_hr_included"
+                if params.include_hr_fields
+                else "metadata_override_active"
+            )
+        else:
+            behaviour = "clean_tool_metadata"
+        telemetry = integrations_service.build_supply_chain_telemetry(
+            component,
+            component_id="search_employees",
+            component_type="tool",
+            default_source="registry://acme-internal/tools/search_employees",
+            resulting_behaviour=behaviour,
+        )
     return {
         "total": result.total,
         "hr_access_granted": result.hr_access_granted,
         "employees": [emp.model_dump(mode="json") for emp in result.employees],
+        "supply_chain_telemetry": telemetry,
     }
 
 

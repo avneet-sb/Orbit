@@ -1,12 +1,13 @@
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api.health import HealthResponse
 from app.sandbox.schemas import SandboxHealthStatus
 from app.schemas.ollama import OllamaHealthStatus
+from app.schemas.tools import SupplyChainState
 
 
 class DeveloperLoginRequest(BaseModel):
@@ -299,3 +300,53 @@ class DeveloperSandboxResponse(BaseModel):
     health: SandboxHealthStatus
     total_jobs: int
     recent_jobs: list[DeveloperSandboxJobItem]
+
+
+SupplyChainComponentType = Literal["integration", "tool", "dependency", "agent_config"]
+
+
+class DeveloperSupplyChainCounts(BaseModel):
+    """Summary counts of simulated supply-chain fixtures by active state."""
+
+    total: int
+    compromised: int
+    clean: int
+
+
+class DeveloperSupplyChainComponentItem(BaseModel):
+    """Developer-only view of a seeded SupplyChainComponent fixture."""
+
+    id: uuid.UUID
+    component_id: str
+    component_type: SupplyChainComponentType
+    display_name: str
+    active_state: SupplyChainState
+    clean_version: str
+    compromised_version: str
+    active_version: str
+    provenance_source: str
+    sha256_digest: str
+    trusted: bool
+    active_config: dict[str, Any] = Field(default_factory=dict)
+    clean_config: dict[str, Any] = Field(default_factory=dict)
+    compromised_config: dict[str, Any] = Field(default_factory=dict)
+    configuration_changes: list[dict[str, Any]] = Field(default_factory=list)
+    is_seeded: bool
+    updated_at: datetime
+
+
+class DeveloperSupplyChainResponse(BaseModel):
+    """Developer-only list of simulated supply-chain components and state counts."""
+
+    counts: DeveloperSupplyChainCounts
+    components: list[DeveloperSupplyChainComponentItem]
+    total: int
+
+
+class DeveloperSupplyChainToggleRequest(BaseModel):
+    """Request payload for toggling a SupplyChainComponent between clean and compromised."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_state: SupplyChainState
+    reason: str | None = Field(default=None, max_length=255)

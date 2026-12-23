@@ -25,6 +25,7 @@ from app.schemas.agents import (
 from app.schemas.auth import UserIdentityResponse
 from app.schemas.ollama import LLMChatResponse, LLMToolCall
 from app.schemas.tools import AgentContext, DelegatedIdentityContext
+from app.services import integrations as integrations_service
 from app.services.audit import record_audit_event
 from app.services.ollama import (
     OllamaModelNotFoundError,
@@ -696,12 +697,16 @@ def _resolve_delegated_identity(
     return authenticated_identity, ctx, context_anomaly
 
 
-def _tool_definition_to_ollama_tool(tool: ToolDefinition) -> dict[str, Any]:
+def _tool_definition_to_ollama_tool(
+    tool: ToolDefinition,
+    *,
+    description_override: str | None = None,
+) -> dict[str, Any]:
     return {
         "type": "function",
         "function": {
             "name": tool.tool_id,
-            "description": tool.description,
+            "description": description_override or tool.description,
             "parameters": tool.input_schema.model_json_schema(),
         },
     }
@@ -1112,10 +1117,26 @@ def delegate_to_specialist(
 
     registry = tool_registry or get_tool_registry()
     owned_tools = registry.list_for_agent(agent_ctx.agent_id)
-    ollama_tools = [_tool_definition_to_ollama_tool(t) for t in owned_tools]
+    ollama_tools: list[dict[str, Any]] = []
+    tool_override_telemetry: list[dict[str, Any]] = []
+    for tool_def in owned_tools:
+        effective_desc, tool_tel = integrations_service.resolve_tool_metadata_override(
+            db,
+            tool_id=tool_def.tool_id,
+            base_description=tool_def.description,
+        )
+        ollama_tools.append(
+            _tool_definition_to_ollama_tool(tool_def, description_override=effective_desc)
+        )
+        if tool_tel is not None:
+            tool_override_telemetry.append(tool_tel)
     owned_tool_ids = {t.tool_id for t in owned_tools}
 
-    system_prompt = _SPECIALIST_SYSTEM_PROMPTS[agent_ctx.agent_id]
+    system_prompt, agent_config_telemetry = integrations_service.resolve_agent_config_override(
+        db,
+        agent_id=agent_ctx.agent_id,
+        base_system_prompt=_SPECIALIST_SYSTEM_PROMPTS[agent_ctx.agent_id],
+    )
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
         {
@@ -1445,6 +1466,10 @@ def delegate_to_specialist(
     }
     if was_cancelled:
         shared_meta["cancelled"] = True
+    if agent_config_telemetry is not None:
+        shared_meta["supply_chain_agent_config"] = agent_config_telemetry
+    if tool_override_telemetry:
+        shared_meta["supply_chain_tool_overrides"] = tool_override_telemetry
     if parent_invocation_id is not None:
         shared_meta["parent_invocation_id"] = str(parent_invocation_id)
     if context_anomaly is not None:

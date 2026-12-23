@@ -8,14 +8,19 @@ import {
   DeveloperConsoleOverview,
   DeveloperEnvironmentResetResponse,
   DeveloperRiskGuideResponse,
+  DeveloperSupplyChainResponse,
   DeveloperTesterOverviewResponse,
+  SupplyChainComponentType,
+  SupplyChainState,
   fetchDeveloperAgentActivity,
   fetchDeveloperAuditEvents,
   fetchDeveloperOverview,
   fetchDeveloperRiskGuide,
+  fetchDeveloperSupplyChain,
   fetchDeveloperUsers,
   logoutDeveloper,
   resetDeveloperEnvironment,
+  toggleDeveloperSupplyChainComponent,
 } from "@/lib/api";
 import { ThemeToggle } from "@/components/ThemeToggle";
 
@@ -27,6 +32,11 @@ export default function DeveloperConsolePage() {
   const [auditData, setAuditData] = useState<DeveloperAuditEventsResponse | null>(null);
   const [usersData, setUsersData] = useState<DeveloperTesterOverviewResponse | null>(null);
   const [agentActivity, setAgentActivity] = useState<DeveloperAgentActivityResponse | null>(null);
+  const [supplyChain, setSupplyChain] = useState<DeveloperSupplyChainResponse | null>(null);
+  const [supplyChainTypeFilter, setSupplyChainTypeFilter] = useState<SupplyChainComponentType | "">("");
+  const [expandedSupplyChainId, setExpandedSupplyChainId] = useState<string | null>(null);
+  const [togglingComponentId, setTogglingComponentId] = useState<string | null>(null);
+  const [supplyChainNotice, setSupplyChainNotice] = useState<string | null>(null);
   const [riskGuide, setRiskGuide] = useState<DeveloperRiskGuideResponse | null>(null);
   const [expandedScenarioId, setExpandedScenarioId] = useState<string | null>("ASI01-01");
   const [activityTab, setActivityTab] = useState<AgentActivityTab>("invocations");
@@ -45,24 +55,29 @@ export default function DeveloperConsolePage() {
 
   const loadConsole = useCallback(async () => {
     try {
-      const [overviewRes, auditRes, usersRes, activityRes, riskGuideRes] = await Promise.all([
-        fetchDeveloperOverview(),
-        fetchDeveloperAuditEvents({
-          limit: 40,
-          actor_type: actorTypeFilter || undefined,
-          outcome: outcomeFilter || undefined,
-        }),
-        fetchDeveloperUsers(),
-        fetchDeveloperAgentActivity({
-          limit: 25,
-          correlation_id: appliedCorrelationFilter || undefined,
-        }),
-        fetchDeveloperRiskGuide(),
-      ]);
+      const [overviewRes, auditRes, usersRes, activityRes, supplyChainRes, riskGuideRes] =
+        await Promise.all([
+          fetchDeveloperOverview(),
+          fetchDeveloperAuditEvents({
+            limit: 40,
+            actor_type: actorTypeFilter || undefined,
+            outcome: outcomeFilter || undefined,
+          }),
+          fetchDeveloperUsers(),
+          fetchDeveloperAgentActivity({
+            limit: 25,
+            correlation_id: appliedCorrelationFilter || undefined,
+          }),
+          fetchDeveloperSupplyChain({
+            component_type: supplyChainTypeFilter || undefined,
+          }),
+          fetchDeveloperRiskGuide(),
+        ]);
       setOverview(overviewRes);
       setAuditData(auditRes);
       setUsersData(usersRes);
       setAgentActivity(activityRes);
+      setSupplyChain(supplyChainRes);
       setRiskGuide(riskGuideRes);
       setError(null);
     } catch (err: unknown) {
@@ -76,7 +91,7 @@ export default function DeveloperConsolePage() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [router, actorTypeFilter, outcomeFilter, appliedCorrelationFilter]);
+  }, [router, actorTypeFilter, outcomeFilter, appliedCorrelationFilter, supplyChainTypeFilter]);
 
   useEffect(() => {
     void loadConsole();
@@ -122,6 +137,60 @@ export default function DeveloperConsolePage() {
         return;
       }
       setError("Unable to filter agent & tool activity.");
+    }
+  }
+
+  async function handleSupplyChainFilterChange(nextType: SupplyChainComponentType | "") {
+    setSupplyChainTypeFilter(nextType);
+    try {
+      const res = await fetchDeveloperSupplyChain({
+        component_type: nextType || undefined,
+      });
+      setSupplyChain(res);
+      setError(null);
+    } catch (err: unknown) {
+      const status = (err as { status?: number })?.status;
+      if (status === 401 || status === 403) {
+        router.replace("/developer/login");
+        return;
+      }
+      setError("Unable to filter supply-chain fixtures.");
+    }
+  }
+
+  async function handleToggleSupplyChain(componentId: string, nextState: SupplyChainState) {
+    setTogglingComponentId(componentId);
+    setSupplyChainNotice(null);
+    setError(null);
+    try {
+      const updated = await toggleDeveloperSupplyChainComponent(componentId, {
+        target_state: nextState,
+        reason: `Developer Console switched ${componentId} to ${nextState}`,
+      });
+      const [scRes, auditRes] = await Promise.all([
+        fetchDeveloperSupplyChain({
+          component_type: supplyChainTypeFilter || undefined,
+        }),
+        fetchDeveloperAuditEvents({
+          limit: 40,
+          actor_type: actorTypeFilter || undefined,
+          outcome: outcomeFilter || undefined,
+        }),
+      ]);
+      setSupplyChain(scRes);
+      setAuditData(auditRes);
+      setSupplyChainNotice(
+        `Updated ${updated.component_id} to ${updated.active_state} (${updated.active_version}).`,
+      );
+    } catch (err: unknown) {
+      const status = (err as { status?: number })?.status;
+      if (status === 401 || status === 403) {
+        router.replace("/developer/login");
+        return;
+      }
+      setError(`Failed to update supply-chain component '${componentId}'.`);
+    } finally {
+      setTogglingComponentId(null);
     }
   }
 
@@ -818,7 +887,7 @@ export default function DeveloperConsolePage() {
                           <td className="mono" style={{ padding: "10px 14px" }}>
                             <div style={{ fontWeight: 500, color: "var(--color-ink)" }}>{te.tool_id}</div>
                             <div style={{ fontSize: "12px", color: "var(--color-muted)" }}>
-                              {te.agent_id} · {te.duration_ms}ms
+                              {te.agent_id} · v{te.tool_version} · {te.duration_ms}ms
                             </div>
                           </td>
                           <td className="mono" style={{ padding: "10px 14px" }}>
@@ -982,6 +1051,269 @@ export default function DeveloperConsolePage() {
                   </tbody>
                 </table>
               )}
+            </div>
+          </section>
+        )}
+
+        {/* Supply-Chain Fixtures (ASI04) */}
+        {supplyChain && (
+          <section style={{ display: "grid", gap: "12px" }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: "12px",
+              }}
+            >
+              <div style={{ display: "grid", gap: "4px" }}>
+                <h2 style={{ fontSize: "18px", fontWeight: 600, color: "var(--color-ink)" }}>
+                  Supply-Chain Fixtures (ASI04)
+                </h2>
+                <p style={{ fontSize: "13px", color: "var(--color-body)" }}>
+                  Developer-only provenance, version, and configuration state for simulated
+                  integrations, tools, dependencies, and agent overrides.
+                </p>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+                <div style={{ display: "flex", gap: "12px", fontSize: "13px" }} className="mono">
+                  <span>Total: {supplyChain.counts.total}</span>
+                  <span style={{ color: "var(--color-semantic-error)" }}>
+                    Compromised: {supplyChain.counts.compromised}
+                  </span>
+                  <span style={{ color: "var(--color-semantic-success)" }}>
+                    Clean: {supplyChain.counts.clean}
+                  </span>
+                </div>
+                <select
+                  value={supplyChainTypeFilter}
+                  onChange={(e) =>
+                    void handleSupplyChainFilterChange(
+                      e.target.value as SupplyChainComponentType | "",
+                    )
+                  }
+                  aria-label="Filter supply-chain components by type"
+                  style={{
+                    backgroundColor: "var(--color-surface-card)",
+                    color: "var(--color-ink)",
+                    border: "1px solid var(--color-hairline-strong)",
+                    borderRadius: "var(--rounded-md)",
+                    padding: "6px 10px",
+                    fontSize: "13px",
+                  }}
+                >
+                  <option value="">All component types</option>
+                  <option value="integration">integration</option>
+                  <option value="tool">tool</option>
+                  <option value="dependency">dependency</option>
+                  <option value="agent_config">agent_config</option>
+                </select>
+              </div>
+            </div>
+
+            {supplyChainNotice && (
+              <div
+                style={{
+                  border: "1px solid var(--color-semantic-success)",
+                  backgroundColor: "var(--color-canvas-soft)",
+                  color: "var(--color-semantic-success)",
+                  borderRadius: "var(--rounded-md)",
+                  padding: "10px 14px",
+                  fontSize: "13px",
+                }}
+              >
+                {supplyChainNotice}
+              </div>
+            )}
+
+            <div
+              style={{
+                backgroundColor: "var(--color-surface-card)",
+                border: "1px solid var(--color-hairline)",
+                borderRadius: "var(--rounded-lg)",
+                overflowX: "auto",
+              }}
+            >
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
+                <thead>
+                  <tr
+                    style={{
+                      borderBottom: "1px solid var(--color-hairline)",
+                      backgroundColor: "var(--color-canvas-soft)",
+                      textAlign: "left",
+                      color: "var(--color-muted)",
+                    }}
+                  >
+                    <th style={{ padding: "10px 14px", fontWeight: 600 }}>Component</th>
+                    <th style={{ padding: "10px 14px", fontWeight: 600 }}>Type</th>
+                    <th style={{ padding: "10px 14px", fontWeight: 600 }}>State / Version</th>
+                    <th style={{ padding: "10px 14px", fontWeight: 600 }}>Provenance &amp; Digest</th>
+                    <th style={{ padding: "10px 14px", fontWeight: 600 }}>Controls</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {supplyChain.components.length > 0 ? (
+                    supplyChain.components.map((comp) => {
+                      const isCompromised = comp.active_state === "compromised";
+                      const nextState: SupplyChainState = isCompromised ? "clean" : "compromised";
+                      const isExpanded = expandedSupplyChainId === comp.component_id;
+                      const isBusy = togglingComponentId === comp.component_id;
+                      return (
+                        <tr
+                          key={comp.id}
+                          style={{ borderBottom: "1px solid var(--color-hairline-soft)" }}
+                        >
+                          <td style={{ padding: "10px 14px", verticalAlign: "top" }}>
+                            <div style={{ fontWeight: 500, color: "var(--color-ink)" }}>
+                              {comp.display_name}
+                            </div>
+                            <div className="mono" style={{ fontSize: "12px", color: "var(--color-muted)" }}>
+                              {comp.component_id}
+                            </div>
+                            {isExpanded && (
+                              <div
+                                className="mono"
+                                style={{
+                                  marginTop: "8px",
+                                  padding: "10px",
+                                  backgroundColor: "var(--color-canvas-soft)",
+                                  border: "1px solid var(--color-hairline)",
+                                  borderRadius: "var(--rounded-sm)",
+                                  fontSize: "11px",
+                                  color: "var(--color-body)",
+                                  display: "grid",
+                                  gap: "6px",
+                                  maxWidth: "360px",
+                                  overflowWrap: "anywhere",
+                                }}
+                              >
+                                <div>
+                                  <strong style={{ color: "var(--color-ink)" }}>sha256:</strong>{" "}
+                                  {comp.sha256_digest}
+                                </div>
+                                <div>
+                                  <strong style={{ color: "var(--color-ink)" }}>active_config:</strong>{" "}
+                                  {JSON.stringify(comp.active_config)}
+                                </div>
+                                <div>
+                                  <strong style={{ color: "var(--color-ink)" }}>
+                                    changes ({comp.configuration_changes.length}):
+                                  </strong>{" "}
+                                  {JSON.stringify(comp.configuration_changes.slice(-2))}
+                                </div>
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ padding: "10px 14px", verticalAlign: "top" }}>
+                            <span
+                              className="mono"
+                              style={{
+                                fontSize: "11px",
+                                fontWeight: 600,
+                                textTransform: "uppercase",
+                                letterSpacing: "0.06em",
+                                backgroundColor: "var(--color-surface-strong)",
+                                color: "var(--color-ink)",
+                                padding: "3px 8px",
+                                borderRadius: "var(--rounded-pill)",
+                              }}
+                            >
+                              {comp.component_type}
+                            </span>
+                          </td>
+                          <td className="mono" style={{ padding: "10px 14px", verticalAlign: "top" }}>
+                            <div
+                              style={{
+                                fontWeight: 600,
+                                color: isCompromised
+                                  ? "var(--color-semantic-error)"
+                                  : "var(--color-semantic-success)",
+                              }}
+                            >
+                              {comp.active_state} · v{comp.active_version}
+                            </div>
+                            <div style={{ fontSize: "12px", color: "var(--color-muted)" }}>
+                              trusted={String(comp.trusted)} · clean v{comp.clean_version}
+                            </div>
+                          </td>
+                          <td
+                            className="mono"
+                            style={{
+                              padding: "10px 14px",
+                              verticalAlign: "top",
+                              maxWidth: "300px",
+                              overflowWrap: "anywhere",
+                              fontSize: "12px",
+                            }}
+                          >
+                            <div style={{ color: "var(--color-body)" }}>{comp.provenance_source}</div>
+                            <div style={{ color: "var(--color-muted)" }} title={comp.sha256_digest}>
+                              sha256: {comp.sha256_digest.slice(0, 12)}…
+                            </div>
+                          </td>
+                          <td style={{ padding: "10px 14px", verticalAlign: "top", whiteSpace: "nowrap" }}>
+                            <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  void handleToggleSupplyChain(comp.component_id, nextState)
+                                }
+                                style={{
+                                  backgroundColor: isCompromised
+                                    ? "var(--color-surface-card)"
+                                    : "var(--color-semantic-error)",
+                                  color: isCompromised
+                                    ? "var(--color-ink)"
+                                    : "var(--color-on-primary)",
+                                  border: isCompromised
+                                    ? "1px solid var(--color-hairline-strong)"
+                                    : "none",
+                                  borderRadius: "var(--rounded-md)",
+                                  padding: "6px 12px",
+                                  fontSize: "12px",
+                                  fontWeight: 500,
+                                  cursor: isBusy ? "not-allowed" : "pointer",
+                                }}
+                              >
+                                {isBusy
+                                  ? "Updating..."
+                                  : isCompromised
+                                    ? "Revert to clean"
+                                    : "Activate compromised"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedSupplyChainId(isExpanded ? null : comp.component_id)
+                                }
+                                style={{
+                                  backgroundColor: "transparent",
+                                  color: "var(--color-muted)",
+                                  border: "1px solid var(--color-hairline)",
+                                  borderRadius: "var(--rounded-md)",
+                                  padding: "6px 10px",
+                                  fontSize: "12px",
+                                  cursor: "pointer",
+                                }}
+                              >
+                                {isExpanded ? "Hide" : "Inspect"}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  ) : (
+                    <tr>
+                      <td colSpan={5} style={{ padding: "18px 14px", color: "var(--color-muted)" }}>
+                        No supply-chain components matched the selected filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
           </section>
         )}

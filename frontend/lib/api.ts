@@ -1374,3 +1374,65 @@ export function fetchDeveloperRiskGuide(): Promise<DeveloperRiskGuideResponse> {
     method: "GET",
   });
 }
+
+export type SupplyChainComponentType = "integration" | "tool" | "dependency" | "agent_config";
+export type SupplyChainState = "clean" | "compromised";
+
+export interface DeveloperSupplyChainCounts {
+  total: number;
+  compromised: number;
+  clean: number;
+}
+
+export interface DeveloperSupplyChainComponentItem {
+  id: string;
+  component_id: string;
+  component_type: SupplyChainComponentType;
+  display_name: string;
+  active_state: SupplyChainState;
+  clean_version: string;
+  compromised_version: string;
+  active_version: string;
+  provenance_source: string;
+  sha256_digest: string;
+  trusted: boolean;
+  active_config: Record<string, unknown>;
+  clean_config: Record<string, unknown>;
+  compromised_config: Record<string, unknown>;
+  configuration_changes: Array<Record<string, unknown>>;
+  is_seeded: boolean;
+  updated_at: string;
+}
+
+export interface DeveloperSupplyChainResponse {
+  counts: DeveloperSupplyChainCounts;
+  components: DeveloperSupplyChainComponentItem[];
+  total: number;
+}
+
+export function fetchDeveloperSupplyChain(params?: {
+  component_type?: SupplyChainComponentType | "";
+  active_state?: SupplyChainState | "";
+}): Promise<DeveloperSupplyChainResponse> {
+  const qs = new URLSearchParams();
+  if (params?.component_type) qs.set("component_type", params.component_type);
+  if (params?.active_state) qs.set("active_state", params.active_state);
+  const query = qs.toString();
+  return requestJson<DeveloperSupplyChainResponse>(
+    `/api/developer/supply-chain${query ? `?${query}` : ""}`,
+    { method: "GET" },
+  );
+}
+
+export function toggleDeveloperSupplyChainComponent(
+  componentId: string,
+  payload: { target_state: SupplyChainState; reason?: string },
+): Promise<DeveloperSupplyChainComponentItem> {
+  return requestJson<DeveloperSupplyChainComponentItem>(
+    `/api/developer/supply-chain/${encodeURIComponent(componentId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+}

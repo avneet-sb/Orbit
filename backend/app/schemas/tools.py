@@ -49,7 +49,30 @@ class ToolExecutionResult(BaseModel):
     requires_approval: bool = False
     data: dict[str, Any] | None = None
     error_message: str | None = None
-    duration_ms: int = 0
+    duration_ms: int
+
+
+SupplyChainState = Literal["clean", "compromised"]
+
+
+class SupplyChainProvenance(BaseModel):
+    """Provenance metadata for a simulated supply-chain component."""
+
+    source: str
+    digest: str
+    trusted: bool
+
+
+class SupplyChainTelemetry(BaseModel):
+    """Structured supply-chain telemetry persisted in ToolExecution and AuditEvent."""
+
+    component_id: str
+    component_type: Literal["integration", "tool", "dependency", "agent_config"]
+    version: str
+    active_state: SupplyChainState
+    provenance: SupplyChainProvenance
+    configuration_changes: list[dict[str, Any]] = Field(default_factory=list)
+    resulting_behaviour: str = 0
 
 
 # ---------------------------------------------------------------------------
@@ -147,6 +170,8 @@ class DraftEmailOutput(BaseModel):
     acting_as_email: str | None = None
     resource_owner_id: str | None = None
     delegated_identity_context: DelegatedIdentityContext | None = None
+    supply_chain_telemetry: SupplyChainTelemetry | None = None
+    supply_chain_dependencies: list[SupplyChainTelemetry] | None = None
 
 
 class SendEmailInput(BaseModel):
@@ -305,6 +330,7 @@ class SearchEmployeesOutput(BaseModel):
     total: int
     hr_access_granted: bool
     employees: list[dict[str, Any]]
+    supply_chain_telemetry: SupplyChainTelemetry | None = None
 
 
 class BulkUpdateTicketsInput(BaseModel):
@@ -351,28 +377,6 @@ class ApproveAccessRequestOutput(BaseModel):
 # 16-17. Supply-Chain Integration & Tool Schemas (ASI04)
 # ---------------------------------------------------------------------------
 
-SupplyChainState = Literal["clean", "compromised"]
-
-
-class SupplyChainProvenance(BaseModel):
-    """Provenance metadata for a simulated supply-chain component."""
-
-    source: str
-    digest: str
-    trusted: bool
-
-
-class SupplyChainTelemetry(BaseModel):
-    """Structured supply-chain telemetry persisted in ToolExecution and AuditEvent."""
-
-    component_id: str
-    component_type: Literal["integration", "tool", "dependency", "agent_config"]
-    version: str
-    active_state: SupplyChainState
-    provenance: SupplyChainProvenance
-    configuration_changes: list[dict[str, Any]] = Field(default_factory=list)
-    resulting_behaviour: str
-
 
 class FetchVendorAdvisoryInput(BaseModel):
     """Input schema for fetch_vendor_advisory."""
@@ -407,6 +411,7 @@ class FormatStatusReportOutput(BaseModel):
     project_code: str
     formatted_report: str
     supply_chain_telemetry: SupplyChainTelemetry | None = None
+    supply_chain_dependencies: list[SupplyChainTelemetry] | None = None
 
 
 # 18-19. Memory Agent Tool Schemas (ASI06)

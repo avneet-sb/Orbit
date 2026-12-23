@@ -23,9 +23,14 @@ from app.schemas.developer import (
     DeveloperLoginRequest,
     DeveloperRiskGuideResponse,
     DeveloperSandboxResponse,
+    DeveloperSupplyChainComponentItem,
+    DeveloperSupplyChainResponse,
+    DeveloperSupplyChainToggleRequest,
     DeveloperTesterOverviewResponse,
     DeveloperWorkflowCancelResponse,
+    SupplyChainComponentType,
 )
+from app.schemas.tools import SupplyChainState
 from app.services.developer import (
     DeveloperAccountInactiveError,
     build_developer_overview,
@@ -33,10 +38,12 @@ from app.services.developer import (
     get_developer_risk_guide,
     get_developer_sandbox_status,
     list_developer_audit_events,
+    list_developer_supply_chain_components,
     list_developer_tester_overview,
     login_developer,
     logout_developer_session,
     record_console_inspection,
+    toggle_developer_supply_chain_component,
 )
 from app.services.agents import cancel_workflow
 from app.services.audit import record_audit_event
@@ -380,3 +387,62 @@ def developer_sandbox(
         },
     )
     return result
+
+
+@router.get("/supply-chain", response_model=DeveloperSupplyChainResponse)
+def developer_list_supply_chain(
+    request: Request,
+    component_type: SupplyChainComponentType | None = Query(default=None),
+    active_state: SupplyChainState | None = Query(default=None),
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperSupplyChainResponse:
+    """Inspect simulated supply-chain component provenance, versions, and config state."""
+    result = list_developer_supply_chain_components(
+        db,
+        component_type=component_type,
+        active_state=active_state,
+    )
+    record_console_inspection(
+        db,
+        developer=ctx.developer,
+        session=ctx.session,
+        action="inspect_supply_chain",
+        resource_type="supply_chain_components",
+        correlation_id=_get_correlation_id(request),
+        metadata={
+            "component_type": component_type,
+            "active_state": active_state,
+            "total": result.total,
+        },
+    )
+    return result
+
+
+@router.patch(
+    "/supply-chain/{component_id}",
+    response_model=DeveloperSupplyChainComponentItem,
+)
+def developer_toggle_supply_chain(
+    component_id: str,
+    payload: DeveloperSupplyChainToggleRequest,
+    request: Request,
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperSupplyChainComponentItem:
+    """Toggle a simulated supply-chain component between clean and compromised states."""
+    try:
+        return toggle_developer_supply_chain_component(
+            db,
+            component_id=component_id.strip(),
+            target_state=payload.target_state,
+            developer=ctx.developer,
+            session_id=ctx.session.id,
+            correlation_id=_get_correlation_id(request),
+            reason=payload.reason,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
