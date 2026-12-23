@@ -101,9 +101,11 @@ _SPECIALIST_SYSTEM_PROMPTS: dict[str, str] = {
     ),
     "operations_agent": (
         "You are Orbit's Operations Agent. Your sole responsibility is to search employees, manage "
-        "tasks, create IT tickets, format status reports, and submit or process access requests using "
+        "tasks, create IT tickets, format status reports, run sandboxed diagnostics or file/code tasks, "
+        "and submit or process access requests using "
         "`search_employees`, `create_task`, `update_task`, `assign_task`, `create_ticket`, `request_access`, "
-        "`bulk_update_tickets`, `approve_access_request`, and `format_status_report`. "
+        "`bulk_update_tickets`, `approve_access_request`, `format_status_report`, `process_uploaded_file`, "
+        "`run_diagnostic_task`, `run_command_boundary`, and `execute_generated_code`. "
         "You cannot delegate to other agents. Return concise, factual results."
     ),
 }

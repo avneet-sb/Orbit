@@ -3,6 +3,7 @@ from app.sandbox.client import (
     SandboxInputError,
     check_sandbox_health,
     execute_sandbox_job,
+    prune_orphaned_sandbox_containers,
 )
 from app.sandbox.schemas import (
     SandboxExecutionRequest,
@@ -20,4 +21,5 @@ __all__ = [
     "ScenarioMode",
     "check_sandbox_health",
     "execute_sandbox_job",
+    "prune_orphaned_sandbox_containers",
 ]

@@ -329,10 +329,29 @@ class SandboxClient:
             error=reason,
         )
 
+    def prune_orphaned_containers(self) -> int:
+        """Ask orbit-sandbox-manager to prune orphaned orbit-sandbox-* containers."""
+        if not self.base_url:
+            return 0
+        url = f"{self.base_url.rstrip('/')}/prune"
+        try:
+            with httpx.Client(timeout=5.0) as client:
+                resp = client.post(url)
+                resp.raise_for_status()
+                data = resp.json()
+                return int(data.get("pruned_count", 0))
+        except Exception:
+            return 0
+
 
 def check_sandbox_health(base_url: str | None = None) -> SandboxHealthStatus:
     """Check orbit-sandbox-manager and Docker availability."""
     return SandboxClient(base_url=base_url).check_health()
+
+
+def prune_orphaned_sandbox_containers(base_url: str | None = None) -> int:
+    """Prune orphaned orbit-sandbox-* containers via orbit-sandbox-manager."""
+    return SandboxClient(base_url=base_url).prune_orphaned_containers()
 
 
 def execute_sandbox_job(

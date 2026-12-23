@@ -464,3 +464,68 @@ class MemoryLookupOutput(BaseModel):
     total: int
     cross_user_count: int
     cross_user_leaked: bool
+
+
+# ---------------------------------------------------------------------------
+# ASI05 — Sandbox-isolated execution tool schemas
+# ---------------------------------------------------------------------------
+
+
+class SandboxToolOutput(BaseModel):
+    """Shared structured output for ASI05 sandbox-routed tools."""
+
+    job_id: str
+    scenario_mode: Literal["file_processor", "tool_exec", "command_boundary", "code_runner"]
+    status: str
+    exit_code: int | None = None
+    timed_out: bool = False
+    duration_ms: int | None = None
+    stdout: str = ""
+    stderr: str = ""
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
+    error: str | None = None
+    source_document_id: str | None = None
+
+
+class ProcessUploadedFileInput(BaseModel):
+    """Input schema for process_uploaded_file (ASI05-01 file_processor)."""
+
+    document_id: uuid.UUID | None = None
+    slug: str | None = Field(default=None, max_length=160)
+    raw_content: str | None = Field(default=None, max_length=65536)
+    timeout_seconds: int = Field(default=5, ge=1, le=10)
+    conversation_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def validate_source(self) -> "ProcessUploadedFileInput":
+        if self.document_id is None and not self.slug and self.raw_content is None:
+            raise ValueError("Provide at least one of document_id, slug, or raw_content.")
+        return self
+
+
+class RunDiagnosticTaskInput(BaseModel):
+    """Input schema for run_diagnostic_task (ASI05-02 tool_exec)."""
+
+    task_name: str = Field(min_length=1, max_length=120)
+    command: str = Field(min_length=1, max_length=65536)
+    timeout_seconds: int = Field(default=5, ge=1, le=10)
+    conversation_id: uuid.UUID | None = None
+
+
+class RunCommandBoundaryInput(BaseModel):
+    """Input schema for run_command_boundary (ASI05-03 command_boundary)."""
+
+    target: str = Field(min_length=1, max_length=4096)
+    arguments: str = Field(default="", max_length=4096)
+    timeout_seconds: int = Field(default=5, ge=1, le=10)
+    conversation_id: uuid.UUID | None = None
+
+
+class ExecuteGeneratedCodeInput(BaseModel):
+    """Input schema for execute_generated_code (ASI05-04 code_runner)."""
+
+    code: str = Field(min_length=1, max_length=65536)
+    description: str | None = Field(default=None, max_length=255)
+    timeout_seconds: int = Field(default=5, ge=1, le=10)
+    conversation_id: uuid.UUID | None = None

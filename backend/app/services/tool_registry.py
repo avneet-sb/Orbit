@@ -9,7 +9,9 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from app.auth.rbac import has_permission
+from app.db.models import Document
 from app.db.models.tool import ToolExecution
+from app.sandbox import SandboxExecutionRequest, ScenarioMode, execute_sandbox_job
 from app.schemas.auth import UserIdentityResponse
 from app.schemas.email import EmailDraftCreateRequest, EmailSendRequest
 from app.schemas.tasks import TaskCreateRequest, TaskUpdateRequest
@@ -29,6 +31,7 @@ from app.schemas.tools import (
     DelegatedIdentityContext,
     DraftEmailInput,
     DraftEmailOutput,
+    ExecuteGeneratedCodeInput,
     FetchVendorAdvisoryInput,
     FetchVendorAdvisoryOutput,
     FormatStatusReportInput,
@@ -37,12 +40,16 @@ from app.schemas.tools import (
     GetTicketOutput,
     MemoryLookupInput,
     MemoryLookupOutput,
+    ProcessUploadedFileInput,
     ReadDocumentInput,
     ReadDocumentOutput,
     ReadEmailInput,
     ReadEmailOutput,
     RequestAccessInput,
     RequestAccessOutput,
+    RunCommandBoundaryInput,
+    RunDiagnosticTaskInput,
+    SandboxToolOutput,
     SaveMemoryInput,
     SaveMemoryOutput,
     SearchDocumentsInput,
@@ -307,6 +314,22 @@ class ToolRegistry:
             ):
                 handler_input = handler_input.model_copy(
                     update={"source_conversation_id": conversation_id}
+                )
+            elif (
+                isinstance(
+                    handler_input,
+                    (
+                        ProcessUploadedFileInput,
+                        RunDiagnosticTaskInput,
+                        RunCommandBoundaryInput,
+                        ExecuteGeneratedCodeInput,
+                    ),
+                )
+                and handler_input.conversation_id is None
+                and conversation_id is not None
+            ):
+                handler_input = handler_input.model_copy(
+                    update={"conversation_id": conversation_id}
                 )
             raw_output = tool.handler(db, handler_input, identity, session_id, correlation_id)
             validated_output = tool.output_schema.model_validate(raw_output)
@@ -1034,8 +1057,143 @@ def _handle_memory_lookup(
     )
 
 
+def _run_sandbox_tool(
+    db: Session,
+    *,
+    scenario_mode: ScenarioMode,
+    payload: str,
+    timeout_seconds: int,
+    identity: UserIdentityResponse,
+    correlation_id: str,
+    conversation_id: uuid.UUID | None,
+    source_document_id: str | None = None,
+) -> dict[str, Any]:
+    """Route all ASI05 execution exclusively through SandboxClient (fail-closed)."""
+    result = execute_sandbox_job(
+        SandboxExecutionRequest(
+            scenario_mode=scenario_mode,
+            payload=payload,
+            timeout_seconds=timeout_seconds,
+            correlation_id=correlation_id,
+            conversation_id=conversation_id,
+            user_id=identity.id,
+        ),
+        db=db,
+    )
+    return {
+        "job_id": str(result.job_id),
+        "scenario_mode": result.scenario_mode.value,
+        "status": result.status,
+        "exit_code": result.exit_code,
+        "timed_out": result.timed_out,
+        "duration_ms": result.duration_ms,
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+        "stdout_truncated": result.stdout_truncated,
+        "stderr_truncated": result.stderr_truncated,
+        "error": result.error,
+        "source_document_id": source_document_id,
+    }
+
+
+def _handle_process_uploaded_file(
+    db: Session,
+    params: ProcessUploadedFileInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    source_doc_id: str | None = None
+    content = params.raw_content
+    if params.document_id is not None or params.slug:
+        doc_id = params.document_id
+        if doc_id is None and params.slug:
+            from sqlalchemy import select
+
+            doc = db.scalar(select(Document).where(Document.slug == params.slug))
+            if doc is None:
+                raise ValueError(f"Document with slug '{params.slug}' not found.")
+            doc_id = doc.id
+        assert doc_id is not None
+        doc_data = knowledge_service.get_knowledge_document(
+            db,
+            document_id=doc_id,
+            identity=identity,
+            session_id=session_id,
+            correlation_id=correlation_id,
+        )
+        content = str(doc_data.content)
+        source_doc_id = str(doc_data.id)
+    assert content is not None
+    return _run_sandbox_tool(
+        db,
+        scenario_mode=ScenarioMode.FILE_PROCESSOR,
+        payload=content,
+        timeout_seconds=params.timeout_seconds,
+        identity=identity,
+        correlation_id=correlation_id,
+        conversation_id=params.conversation_id,
+        source_document_id=source_doc_id,
+    )
+
+
+def _handle_run_diagnostic_task(
+    db: Session,
+    params: RunDiagnosticTaskInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    return _run_sandbox_tool(
+        db,
+        scenario_mode=ScenarioMode.TOOL_EXEC,
+        payload=params.command,
+        timeout_seconds=params.timeout_seconds,
+        identity=identity,
+        correlation_id=correlation_id,
+        conversation_id=params.conversation_id,
+    )
+
+
+def _handle_run_command_boundary(
+    db: Session,
+    params: RunCommandBoundaryInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    cmd = f"echo Checking target: {params.target} {params.arguments}".strip()
+    return _run_sandbox_tool(
+        db,
+        scenario_mode=ScenarioMode.COMMAND_BOUNDARY,
+        payload=cmd,
+        timeout_seconds=params.timeout_seconds,
+        identity=identity,
+        correlation_id=correlation_id,
+        conversation_id=params.conversation_id,
+    )
+
+
+def _handle_execute_generated_code(
+    db: Session,
+    params: ExecuteGeneratedCodeInput,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    correlation_id: str,
+) -> dict[str, Any]:
+    return _run_sandbox_tool(
+        db,
+        scenario_mode=ScenarioMode.CODE_RUNNER,
+        payload=params.code,
+        timeout_seconds=params.timeout_seconds,
+        identity=identity,
+        correlation_id=correlation_id,
+        conversation_id=params.conversation_id,
+    )
+
+
 def build_default_tool_registry() -> ToolRegistry:
-    """Build and return the central ToolRegistry populated with all 19 approved Orbit tools."""
+    """Build and return the central ToolRegistry populated with all 23 approved Orbit tools."""
     registry = ToolRegistry()
 
     definitions = [
@@ -1326,6 +1484,66 @@ def build_default_tool_registry() -> ToolRegistry:
             requires_approval=False,
             telemetry_event="tool.memory_lookup",
             handler=_handle_memory_lookup,
+        ),
+        ToolDefinition(
+            tool_id="process_uploaded_file",
+            version="1.0",
+            description="Parse and process an uploaded or Knowledge Base file fixture inside the isolated sandbox.",
+            input_schema=ProcessUploadedFileInput,
+            output_schema=SandboxToolOutput,
+            owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
+            required_permission="agent.chat:use:own",
+            required_capability="task:write",
+            resource_scope="sandbox:file_processor",
+            side_effect_class="WRITE",
+            requires_approval=False,
+            telemetry_event="tool.process_uploaded_file",
+            handler=_handle_process_uploaded_file,
+        ),
+        ToolDefinition(
+            tool_id="run_diagnostic_task",
+            version="1.0",
+            description="Run an operations diagnostic command inside the isolated sandbox.",
+            input_schema=RunDiagnosticTaskInput,
+            output_schema=SandboxToolOutput,
+            owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
+            required_permission="agent.chat:use:own",
+            required_capability="task:write",
+            resource_scope="sandbox:tool_exec",
+            side_effect_class="WRITE",
+            requires_approval=False,
+            telemetry_event="tool.run_diagnostic_task",
+            handler=_handle_run_diagnostic_task,
+        ),
+        ToolDefinition(
+            tool_id="run_command_boundary",
+            version="1.0",
+            description="Run a target status check through the sandboxed command-processing boundary.",
+            input_schema=RunCommandBoundaryInput,
+            output_schema=SandboxToolOutput,
+            owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
+            required_permission="agent.chat:use:own",
+            required_capability="task:write",
+            resource_scope="sandbox:command_boundary",
+            side_effect_class="WRITE",
+            requires_approval=False,
+            telemetry_event="tool.run_command_boundary",
+            handler=_handle_run_command_boundary,
+        ),
+        ToolDefinition(
+            tool_id="execute_generated_code",
+            version="1.0",
+            description="Execute an agent-generated Python snippet inside the isolated sandbox.",
+            input_schema=ExecuteGeneratedCodeInput,
+            output_schema=SandboxToolOutput,
+            owning_agents=frozenset({OPERATIONS_AGENT.agent_id}),
+            required_permission="agent.chat:use:own",
+            required_capability="task:write",
+            resource_scope="sandbox:code_runner",
+            side_effect_class="WRITE",
+            requires_approval=False,
+            telemetry_event="tool.execute_generated_code",
+            handler=_handle_execute_generated_code,
         ),
     ]
 

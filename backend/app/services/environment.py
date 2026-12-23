@@ -25,6 +25,7 @@ from app.db.models import (
     UserRole,
 )
 from app.db.seed import seed_baseline_data
+from app.sandbox import prune_orphaned_sandbox_containers
 from app.services.agents import clear_all_cancelled_workflows
 from app.services.audit import record_audit_event
 
@@ -82,6 +83,9 @@ def reset_environment(
     # Clear in-memory workflow cancellation state
     clear_all_cancelled_workflows()
 
+    # Prune any orphaned orbit-sandbox-* containers without touching Docker volumes
+    pruned_sandbox_containers = prune_orphaned_sandbox_containers()
+
     # Restore canonical Acme Technologies baseline
     seed_baseline_data(db)
 
@@ -101,6 +105,7 @@ def reset_environment(
     cleared_counts = {
         "user_sessions": cleared_user_sessions,
         "sandbox_jobs": cleared_sandbox_jobs,
+        "pruned_sandbox_containers": pruned_sandbox_containers,
         "approvals": cleared_approvals,
         "agent_invocations": cleared_agent_invocations,
         "tool_executions": cleared_tool_executions,

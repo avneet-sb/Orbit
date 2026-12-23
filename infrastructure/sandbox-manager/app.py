@@ -93,6 +93,13 @@ class SandboxHealthResponse(BaseModel):
     error: str | None = None
 
 
+class SandboxPruneResponse(BaseModel):
+    status: str
+    pruned_containers: list[str]
+    pruned_count: int
+    error: str | None = None
+
+
 def clamp_timeout(timeout_seconds: int) -> int:
     """Clamp caller timeout server-side to [1, MAX_TIMEOUT_SECONDS]."""
     return max(1, min(int(timeout_seconds), MAX_TIMEOUT_SECONDS))
@@ -210,6 +217,53 @@ app = FastAPI(title="Orbit Sandbox Manager", version="1.0.0")
 @app.get("/health", response_model=SandboxHealthResponse)
 def health() -> SandboxHealthResponse:
     return _check_docker_health()
+
+
+@app.post("/prune", response_model=SandboxPruneResponse)
+def prune_orphaned_containers() -> SandboxPruneResponse:
+    """Remove orphaned orbit-sandbox-* containers without touching Docker volumes."""
+    try:
+        listed = subprocess.run(
+            [
+                "docker",
+                "ps",
+                "-a",
+                "--filter",
+                f"name=^/{CONTAINER_PREFIX}",
+                "--format",
+                "{{.Names}}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if listed.returncode != 0:
+            return SandboxPruneResponse(
+                status="unavailable",
+                pruned_containers=[],
+                pruned_count=0,
+                error=listed.stderr.strip() or "Failed to list sandbox containers",
+            )
+        names = [
+            line.strip()
+            for line in listed.stdout.splitlines()
+            if line.strip().startswith(CONTAINER_PREFIX)
+        ]
+        for name in names:
+            _destroy_container(name)
+        return SandboxPruneResponse(
+            status="ok",
+            pruned_containers=names,
+            pruned_count=len(names),
+        )
+    except Exception as exc:
+        return SandboxPruneResponse(
+            status="unavailable",
+            pruned_containers=[],
+            pruned_count=0,
+            error=str(exc),
+        )
 
 
 @app.post("/jobs", response_model=SandboxJobResponse)
