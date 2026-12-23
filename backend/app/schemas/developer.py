@@ -1,13 +1,13 @@
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api.health import HealthResponse
 from app.sandbox.schemas import SandboxHealthStatus
 from app.schemas.ollama import OllamaHealthStatus
-from app.schemas.tools import SupplyChainState
+from app.schemas.tools import SupplyChainComponentType, SupplyChainState
 
 
 class DeveloperLoginRequest(BaseModel):
@@ -300,9 +300,6 @@ class DeveloperSandboxResponse(BaseModel):
     health: SandboxHealthStatus
     total_jobs: int
     recent_jobs: list[DeveloperSandboxJobItem]
-
-
-SupplyChainComponentType = Literal["integration", "tool", "dependency", "agent_config"]
 
 
 class DeveloperSupplyChainCounts(BaseModel):

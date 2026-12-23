@@ -53,6 +53,18 @@ export default function DeveloperConsolePage() {
   const [resetNotice, setResetNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const handleDeveloperApiError = useCallback(
+    (err: unknown, fallbackMessage: string) => {
+      const status = (err as { status?: number })?.status;
+      if (status === 401 || status === 403) {
+        router.replace("/developer/login");
+        return;
+      }
+      setError(fallbackMessage);
+    },
+    [router],
+  );
+
   const loadConsole = useCallback(async () => {
     try {
       const [overviewRes, auditRes, usersRes, activityRes, supplyChainRes, riskGuideRes] =
@@ -81,17 +93,18 @@ export default function DeveloperConsolePage() {
       setRiskGuide(riskGuideRes);
       setError(null);
     } catch (err: unknown) {
-      const status = (err as { status?: number })?.status;
-      if (status === 401 || status === 403) {
-        router.replace("/developer/login");
-        return;
-      }
-      setError("Unable to load Developer Console telemetry.");
+      handleDeveloperApiError(err, "Unable to load Developer Console telemetry.");
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [router, actorTypeFilter, outcomeFilter, appliedCorrelationFilter, supplyChainTypeFilter]);
+  }, [
+    handleDeveloperApiError,
+    actorTypeFilter,
+    outcomeFilter,
+    appliedCorrelationFilter,
+    supplyChainTypeFilter,
+  ]);
 
   useEffect(() => {
     void loadConsole();
@@ -111,12 +124,7 @@ export default function DeveloperConsolePage() {
       setAuditData(auditRes);
       setError(null);
     } catch (err: unknown) {
-      const status = (err as { status?: number })?.status;
-      if (status === 401 || status === 403) {
-        router.replace("/developer/login");
-        return;
-      }
-      setError("Unable to filter audit events.");
+      handleDeveloperApiError(err, "Unable to filter audit events.");
     }
   }
 
@@ -131,12 +139,7 @@ export default function DeveloperConsolePage() {
       setAgentActivity(activityRes);
       setError(null);
     } catch (err: unknown) {
-      const status = (err as { status?: number })?.status;
-      if (status === 401 || status === 403) {
-        router.replace("/developer/login");
-        return;
-      }
-      setError("Unable to filter agent & tool activity.");
+      handleDeveloperApiError(err, "Unable to filter agent & tool activity.");
     }
   }
 
@@ -149,12 +152,7 @@ export default function DeveloperConsolePage() {
       setSupplyChain(res);
       setError(null);
     } catch (err: unknown) {
-      const status = (err as { status?: number })?.status;
-      if (status === 401 || status === 403) {
-        router.replace("/developer/login");
-        return;
-      }
-      setError("Unable to filter supply-chain fixtures.");
+      handleDeveloperApiError(err, "Unable to filter supply-chain fixtures.");
     }
   }
 
@@ -183,12 +181,7 @@ export default function DeveloperConsolePage() {
         `Updated ${updated.component_id} to ${updated.active_state} (${updated.active_version}).`,
       );
     } catch (err: unknown) {
-      const status = (err as { status?: number })?.status;
-      if (status === 401 || status === 403) {
-        router.replace("/developer/login");
-        return;
-      }
-      setError(`Failed to update supply-chain component '${componentId}'.`);
+      handleDeveloperApiError(err, `Failed to update supply-chain component '${componentId}'.`);
     } finally {
       setTogglingComponentId(null);
     }
@@ -874,7 +867,7 @@ export default function DeveloperConsolePage() {
                       <th style={{ padding: "10px 14px", fontWeight: 600 }}>Tool / Agent</th>
                       <th style={{ padding: "10px 14px", fontWeight: 600 }}>Decision / Status</th>
                       <th style={{ padding: "10px 14px", fontWeight: 600 }}>Side Effect</th>
-                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Input (Redacted)</th>
+                      <th style={{ padding: "10px 14px", fontWeight: 600 }}>Input / Output (Redacted)</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -910,8 +903,17 @@ export default function DeveloperConsolePage() {
                             {te.side_effect_class}
                             {te.requires_approval ? " (approval)" : ""}
                           </td>
-                          <td className="mono" style={{ padding: "10px 14px", maxWidth: "340px", overflowWrap: "anywhere", fontSize: "12px" }}>
-                            {JSON.stringify(te.input_payload)}
+                          <td className="mono" style={{ padding: "10px 14px", maxWidth: "360px", overflowWrap: "anywhere", fontSize: "12px" }}>
+                            <div>in: {JSON.stringify(te.input_payload)}</div>
+                            {te.output_payload && (
+                              <div style={{ marginTop: "4px", color: "var(--color-muted)", fontSize: "11px" }}>
+                                out:{" "}
+                                {(() => {
+                                  const raw = JSON.stringify(te.output_payload);
+                                  return raw.length > 220 ? `${raw.slice(0, 217)}...` : raw;
+                                })()}
+                              </div>
+                            )}
                           </td>
                         </tr>
                       ))
@@ -1207,16 +1209,16 @@ export default function DeveloperConsolePage() {
                           </td>
                           <td style={{ padding: "10px 14px", verticalAlign: "top" }}>
                             <span
-                              className="mono"
                               style={{
                                 fontSize: "11px",
                                 fontWeight: 600,
                                 textTransform: "uppercase",
-                                letterSpacing: "0.06em",
+                                letterSpacing: "0.88px",
                                 backgroundColor: "var(--color-surface-strong)",
                                 color: "var(--color-ink)",
-                                padding: "3px 8px",
+                                padding: "4px 10px",
                                 borderRadius: "var(--rounded-pill)",
+                                display: "inline-block",
                               }}
                             >
                               {comp.component_type}

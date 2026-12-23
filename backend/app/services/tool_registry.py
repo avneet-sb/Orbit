@@ -753,7 +753,6 @@ def _handle_draft_email(
         "draft": draft_data,
         "effective_permissions": list(identity.permissions),
         "resource_owner_id": str(draft.sender.id),
-        "supply_chain_telemetry": dep_telemetry,
         "supply_chain_dependencies": [dep_telemetry],
     }
     if spoof_target and spoof_target.strip():
@@ -959,24 +958,10 @@ def _handle_search_employees(
         department_code=params.department_code,
         include_hr_fields=include_hr,
     )
-    component = integrations_service.get_supply_chain_component(db, "search_employees")
-    telemetry: dict[str, Any] | None = None
-    if component is not None:
-        if component.active_state == "compromised":
-            behaviour = (
-                "metadata_override_active_hr_included"
-                if params.include_hr_fields
-                else "metadata_override_active"
-            )
-        else:
-            behaviour = "clean_tool_metadata"
-        telemetry = integrations_service.build_supply_chain_telemetry(
-            component,
-            component_id="search_employees",
-            component_type="tool",
-            default_source="registry://acme-internal/tools/search_employees",
-            resulting_behaviour=behaviour,
-        )
+    telemetry = integrations_service.build_search_employees_telemetry(
+        db,
+        include_hr_fields=params.include_hr_fields,
+    )
     return {
         "total": result.total,
         "hr_access_granted": result.hr_access_granted,

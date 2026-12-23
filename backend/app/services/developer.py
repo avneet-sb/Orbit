@@ -51,7 +51,7 @@ from app.schemas.developer import (
     DeveloperUserCounts,
 )
 from app.sandbox.client import check_sandbox_health
-from app.schemas.tools import SupplyChainState
+from app.schemas.tools import SupplyChainComponentType, SupplyChainState
 from app.services.audit import record_audit_event
 from app.services.integrations import set_supply_chain_component_state
 from app.services.ollama import OllamaProvider
@@ -1502,7 +1502,7 @@ def _to_supply_chain_item(row: SupplyChainComponent) -> DeveloperSupplyChainComp
 def list_developer_supply_chain_components(
     db: Session,
     *,
-    component_type: str | None = None,
+    component_type: SupplyChainComponentType | None = None,
     active_state: SupplyChainState | None = None,
 ) -> DeveloperSupplyChainResponse:
     """Return simulated supply-chain components with provenance and state counts (Developer-only)."""

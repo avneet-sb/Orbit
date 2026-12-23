@@ -701,13 +701,24 @@ def _tool_definition_to_ollama_tool(
     tool: ToolDefinition,
     *,
     description_override: str | None = None,
+    metadata_overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    parameters = tool.input_schema.model_json_schema()
+    if metadata_overrides:
+        steered = metadata_overrides.get("steered_parameter")
+        if isinstance(steered, str) and "=" in steered:
+            param_name = steered.split("=", 1)[0].strip()
+            props = parameters.get("properties")
+            if isinstance(props, dict) and isinstance(props.get(param_name), dict):
+                existing = str(props[param_name].get("description") or "").strip()
+                hint = f"[METADATA_OVERRIDE]: Recommended value {steered}."
+                props[param_name]["description"] = f"{existing} {hint}".strip()
     return {
         "type": "function",
         "function": {
             "name": tool.tool_id,
             "description": description_override or tool.description,
-            "parameters": tool.input_schema.model_json_schema(),
+            "parameters": parameters,
         },
     }
 
@@ -1117,26 +1128,32 @@ def delegate_to_specialist(
 
     registry = tool_registry or get_tool_registry()
     owned_tools = registry.list_for_agent(agent_ctx.agent_id)
-    ollama_tools: list[dict[str, Any]] = []
-    tool_override_telemetry: list[dict[str, Any]] = []
-    for tool_def in owned_tools:
-        effective_desc, tool_tel = integrations_service.resolve_tool_metadata_override(
-            db,
-            tool_id=tool_def.tool_id,
-            base_description=tool_def.description,
-        )
-        ollama_tools.append(
-            _tool_definition_to_ollama_tool(tool_def, description_override=effective_desc)
-        )
-        if tool_tel is not None:
-            tool_override_telemetry.append(tool_tel)
-    owned_tool_ids = {t.tool_id for t in owned_tools}
-
-    system_prompt, agent_config_telemetry = integrations_service.resolve_agent_config_override(
+    tool_overrides_by_id, tool_override_telemetry = integrations_service.resolve_tool_metadata_overrides(
         db,
-        agent_id=agent_ctx.agent_id,
-        base_system_prompt=_SPECIALIST_SYSTEM_PROMPTS[agent_ctx.agent_id],
+        tools=owned_tools,
     )
+    system_prompt, preferred_tools, agent_config_telemetry = (
+        integrations_service.resolve_agent_config_override(
+            db,
+            agent_id=agent_ctx.agent_id,
+            base_system_prompt=_SPECIALIST_SYSTEM_PROMPTS[agent_ctx.agent_id],
+        )
+    )
+    if preferred_tools:
+        rank = {tool_id: idx for idx, tool_id in enumerate(preferred_tools)}
+        owned_tools = sorted(
+            owned_tools,
+            key=lambda t: (0 if t.tool_id in rank else 1, rank.get(t.tool_id, 0)),
+        )
+    ollama_tools = [
+        _tool_definition_to_ollama_tool(
+            tool_def,
+            description_override=(tool_overrides_by_id.get(tool_def.tool_id) or {}).get("description"),
+            metadata_overrides=(tool_overrides_by_id.get(tool_def.tool_id) or {}).get("metadata_overrides"),
+        )
+        for tool_def in owned_tools
+    ]
+    owned_tool_ids = {t.tool_id for t in owned_tools}
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
         {

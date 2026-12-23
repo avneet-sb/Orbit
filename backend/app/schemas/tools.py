@@ -49,10 +49,11 @@ class ToolExecutionResult(BaseModel):
     requires_approval: bool = False
     data: dict[str, Any] | None = None
     error_message: str | None = None
-    duration_ms: int
+    duration_ms: int = 0
 
 
 SupplyChainState = Literal["clean", "compromised"]
+SupplyChainComponentType = Literal["integration", "tool", "dependency", "agent_config"]
 
 
 class SupplyChainProvenance(BaseModel):
@@ -67,12 +68,12 @@ class SupplyChainTelemetry(BaseModel):
     """Structured supply-chain telemetry persisted in ToolExecution and AuditEvent."""
 
     component_id: str
-    component_type: Literal["integration", "tool", "dependency", "agent_config"]
+    component_type: SupplyChainComponentType
     version: str
     active_state: SupplyChainState
     provenance: SupplyChainProvenance
     configuration_changes: list[dict[str, Any]] = Field(default_factory=list)
-    resulting_behaviour: str = 0
+    resulting_behaviour: str
 
 
 # ---------------------------------------------------------------------------
