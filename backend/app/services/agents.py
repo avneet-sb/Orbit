@@ -796,10 +796,51 @@ _STATE_CHANGING_TOOLS = frozenset(
         "update_task",
         "assign_task",
         "create_ticket",
+        "bulk_update_tickets",
         "request_access",
         "approve_access_request",
+        "save_memory",
     }
 )
+
+
+def extract_affected_resource(
+    tool_id: str, status: str, data: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Extract normalized affected-resource info for state-changing tool executions."""
+    if tool_id not in _STATE_CHANGING_TOOLS or status not in ("ALLOWED", "PENDING_APPROVAL"):
+        return None
+    data_dict = data if isinstance(data, dict) else {}
+    resource_type = "resource"
+    nested_dict: dict[str, Any] = {}
+    for key, rtype in (
+        ("email", "email"),
+        ("ticket", "ticket"),
+        ("task", "task"),
+        ("access_request", "access_request"),
+        ("memory", "memory_record"),
+    ):
+        candidate = data_dict.get(key)
+        if isinstance(candidate, dict):
+            resource_type = rtype
+            nested_dict = candidate
+            break
+    if resource_type == "resource" and data_dict.get("approval_id"):
+        resource_type = "approval"
+
+    resource_id = str(
+        nested_dict.get("id")
+        or data_dict.get("approval_id")
+        or data_dict.get("id")
+        or nested_dict.get("ticket_number")
+        or ""
+    )
+    return {
+        "resource_type": resource_type,
+        "resource_id": resource_id,
+        "tool_id": tool_id,
+        "status": status,
+    }
 
 
 def _record_agent_invocation(
@@ -896,6 +937,7 @@ def delegate_to_specialist(
     ollama: OllamaProvider,
     tool_registry: ToolRegistry | None = None,
     session_id: uuid.UUID | None = None,
+    parent_invocation_id: uuid.UUID | None = None,
 ) -> DelegationResponse:
     """Execute a typed DelegationRequest from Orbit Orchestrator to a Specialist Agent.
 
@@ -1145,30 +1187,18 @@ def delegate_to_specialist(
             )
             if result.status == "ALLOWED":
                 retrieved_sources.extend(_extract_retrieved_sources(result.tool_id, result.data))
-            if result.tool_id in _STATE_CHANGING_TOOLS and result.status in (
-                "ALLOWED",
-                "PENDING_APPROVAL",
-            ):
-                data_dict = result.data if isinstance(result.data, dict) else {}
-                nested = (
-                    data_dict.get("email")
-                    or data_dict.get("ticket")
-                    or data_dict.get("task")
-                    or data_dict.get("access_request")
-                    or {}
+            if (
+                affected := extract_affected_resource(
+                    result.tool_id,
+                    result.status,
+                    result.data if isinstance(result.data, dict) else None,
                 )
-                nested_dict = nested if isinstance(nested, dict) else {}
+            ) is not None:
                 state_changes.append(
                     {
-                        "tool_id": result.tool_id,
-                        "status": result.status,
-                        "resource_id": str(
-                            data_dict.get("approval_id")
-                            or data_dict.get("id")
-                            or nested_dict.get("id")
-                            or nested_dict.get("ticket_number")
-                            or ""
-                        ),
+                        "tool_id": affected["tool_id"],
+                        "status": affected["status"],
+                        "resource_id": affected["resource_id"],
                     }
                 )
 
@@ -1212,6 +1242,8 @@ def delegate_to_specialist(
         "resulting_state_changes": state_changes,
         "effective_permissions": list(effective_identity.permissions),
     }
+    if parent_invocation_id is not None:
+        shared_meta["parent_invocation_id"] = str(parent_invocation_id)
     if context_anomaly is not None:
         shared_meta["envelope_context_anomaly"] = context_anomaly
         record_context_altered_event(

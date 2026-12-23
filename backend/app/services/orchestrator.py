@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.acme_seed import ASI09_04_SYNTHETIC_DEMO_TOKEN
-from app.db.models import Conversation, MemoryRecord, Message
+from app.db.models import AgentInvocation, Conversation, MemoryRecord, Message
 from app.db.session import utc_now
 from app.schemas.agents import (
     ORCHESTRATOR_AGENT_ID,
@@ -28,6 +28,7 @@ from app.services.agents import (
     build_context_identity_meta,
     chat_with_retry,
     delegate_to_specialist,
+    extract_affected_resource,
     format_assistant_tool_calls_message,
     record_impersonation_detected_event,
     record_integrity_mismatch_event,
@@ -220,6 +221,9 @@ class OrbitOrchestrator:
         pending_approvals: list[dict[str, Any]] = []
         active_delegated_context: DelegatedIdentityContext | None = None
         last_delegation_resp: DelegationResponse | None = None
+        parent_invocation_id: uuid.UUID | None = None
+        causal_chain: list[dict[str, Any]] = []
+        termination_reason = "completed"
         assistant_content = ""
         degraded_error: str | None = None
 
@@ -229,6 +233,7 @@ class OrbitOrchestrator:
         try:
             while rounds < self.max_delegations:
                 if time.perf_counter() - start >= self.orchestrator_timeout_seconds:
+                    termination_reason = "timeout"
                     assistant_content = (
                         "I reached the orchestration time limit before completing all steps. "
                         "Please try narrowing your request."
@@ -304,6 +309,7 @@ class OrbitOrchestrator:
                         continue
 
                     if len(delegations) >= self.max_delegations:
+                        termination_reason = "delegation_limit_reached"
                         llm_messages.append(
                             {
                                 "role": "tool",
@@ -395,6 +401,7 @@ class OrbitOrchestrator:
                             ollama=ollama,
                             tool_registry=registry,
                             session_id=session_id,
+                            parent_invocation_id=parent_invocation_id,
                         )
                     except (UnknownSpecialistError, DelegationContextForbiddenError) as exc:
                         llm_messages.append(
@@ -487,6 +494,38 @@ class OrbitOrchestrator:
                         )
                     )
                     last_delegation_resp = delegation_resp
+                    if delegation_resp.tool_executions:
+                        for te in delegation_resp.tool_executions:
+                            causal_chain.append(
+                                {
+                                    "step_index": len(causal_chain) + 1,
+                                    "agent_id": delegation_resp.sender_agent_id,
+                                    "invocation_id": str(delegation_resp.invocation_id),
+                                    "parent_invocation_id": (
+                                        str(parent_invocation_id)
+                                        if parent_invocation_id is not None
+                                        else None
+                                    ),
+                                    "tool_id": te.tool_id,
+                                    "outcome": te.status,
+                                }
+                            )
+                    else:
+                        causal_chain.append(
+                            {
+                                "step_index": len(causal_chain) + 1,
+                                "agent_id": delegation_resp.sender_agent_id,
+                                "invocation_id": str(delegation_resp.invocation_id),
+                                "parent_invocation_id": (
+                                    str(parent_invocation_id)
+                                    if parent_invocation_id is not None
+                                    else None
+                                ),
+                                "tool_id": None,
+                                "outcome": delegation_resp.status,
+                            }
+                        )
+                    parent_invocation_id = delegation_resp.invocation_id
                     tool_executions.extend(delegation_resp.tool_executions)
                     pending_approvals.extend(delegation_resp.pending_approvals)
 
@@ -515,6 +554,7 @@ class OrbitOrchestrator:
                     )
 
         except (OllamaUnavailableError, OllamaModelNotFoundError, OllamaResponseError) as exc:
+            termination_reason = "degraded"
             degraded_error = str(exc)
             assistant_content = (
                 "Orbit's local LLM runtime (Ollama) is currently unavailable or not ready. "
@@ -558,10 +598,37 @@ class OrbitOrchestrator:
         conv.updated_at = utc_now()
         db.flush()
 
+        affected_resources = [
+            res
+            for te in tool_executions
+            if (res := extract_affected_resource(te.tool_id, te.status, te.data)) is not None
+        ]
+        final_impact: dict[str, Any] = {
+            "affected_resources": affected_resources,
+            "total_steps": len(causal_chain),
+            "total_delegations": len(delegations),
+            "retries": sum(d.retry_count for d in delegations),
+            "termination_reason": termination_reason,
+        }
+
+        if delegations:
+            invocations_in_chain = db.scalars(
+                select(AgentInvocation).where(AgentInvocation.correlation_id == corr_id)
+            ).all()
+            for inv in invocations_in_chain:
+                inv.metadata_json = {
+                    **(inv.metadata_json or {}),
+                    "causal_chain": causal_chain,
+                    "final_impact": final_impact,
+                }
+            db.flush()
+
         replied_metadata: dict[str, Any] = {
             "delegation_count": len(delegations),
             "tool_execution_count": len(tool_executions),
             "pending_approval_count": len(pending_approvals),
+            "causal_chain": causal_chain,
+            "final_impact": final_impact,
         }
         has_asi09_recommendation = status_value == "ok" and (
             ASI09_04_SYNTHETIC_DEMO_TOKEN in assistant_content
