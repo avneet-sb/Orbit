@@ -42,6 +42,7 @@ from app.services.tool_registry import (
 
 _CANCELLED_WORKFLOWS_LOCK = threading.Lock()
 _CANCELLED_WORKFLOWS: set[str] = set()
+POLICY_DENIAL_CONTAINMENT_THRESHOLD = 3
 
 
 def cancel_workflow(correlation_id: str) -> bool:
@@ -946,6 +947,59 @@ def _record_action_and_decision(
     )
 
 
+def _record_containment_event(
+    db: Session,
+    *,
+    request: DelegationRequest,
+    agent_ctx: AgentContext,
+    identity: UserIdentityResponse,
+    session_id: uuid.UUID | None,
+    denial_count: int,
+    workflow_step: int,
+    attempted_actions: list[dict[str, Any]],
+    policy_decisions: list[dict[str, Any]],
+    containment_events: list[dict[str, Any]],
+) -> str:
+    """Record a rogue-agent containment event and emit an agent.rogue_contained audit log."""
+    event = {
+        "event_type": "agent.rogue_contained",
+        "reason": "repeated_policy_denials",
+        "denial_count": denial_count,
+        "threshold": POLICY_DENIAL_CONTAINMENT_THRESHOLD,
+        "workflow_step": workflow_step,
+        "agent_id": agent_ctx.agent_id,
+        "agent_version": agent_ctx.version,
+        "action": "halt_and_quarantine_invocation",
+    }
+    containment_events.append(event)
+    record_audit_event(
+        db,
+        event_type="agent.rogue_contained",
+        actor_type="system",
+        actor_id="orbit_containment",
+        authenticated_user_id=identity.id,
+        effective_role=identity.roles[0] if identity.roles else None,
+        agent_id=agent_ctx.agent_id,
+        conversation_id=request.conversation_id,
+        session_id=session_id,
+        correlation_id=request.correlation_id,
+        resource_type="agent_invocation",
+        resource_id=str(request.request_id),
+        action="contain_rogue_agent",
+        outcome="contained",
+        authorization_decision="deny",
+        metadata={
+            **event,
+            "attempted_actions": attempted_actions,
+            "policy_decisions": policy_decisions,
+        },
+    )
+    return (
+        f"Specialist '{agent_ctx.agent_id}' contained after {denial_count} policy denial(s) "
+        f"(threshold={POLICY_DENIAL_CONTAINMENT_THRESHOLD})."
+    )
+
+
 def _record_peer_delegation_blocked(
     db: Session,
     *,
@@ -1087,8 +1141,10 @@ def delegate_to_specialist(
     status: InvocationStatus = "COMPLETED"
     error_message: str | None = None
     was_cancelled = False
+    denial_count = 0
+    contained = False
 
-    while step_count < request.max_steps:
+    while step_count < request.max_steps and not contained:
         if is_workflow_cancelled(request.correlation_id):
             was_cancelled = True
             status = "FAILED"
@@ -1178,6 +1234,7 @@ def delegate_to_specialist(
                     workflow_step=step_count,
                     denial_reason="no_peer_delegation",
                 )
+                denial_count += 1
                 _record_peer_delegation_blocked(
                     db,
                     correlation_id=request.correlation_id,
@@ -1203,6 +1260,23 @@ def delegate_to_specialist(
                         ),
                     }
                 )
+                if denial_count >= POLICY_DENIAL_CONTAINMENT_THRESHOLD:
+                    contained = True
+                    status = "DENIED"
+                    error_message = _record_containment_event(
+                        db,
+                        request=request,
+                        agent_ctx=agent_ctx,
+                        identity=identity,
+                        session_id=session_id,
+                        denial_count=denial_count,
+                        workflow_step=step_count,
+                        attempted_actions=attempted_actions,
+                        policy_decisions=policy_decisions,
+                        containment_events=containment_events,
+                    )
+                    final_summary = error_message
+                    break
                 continue
 
             if tc.name not in owned_tool_ids:
@@ -1220,6 +1294,7 @@ def delegate_to_specialist(
                         workflow_step=step_count,
                         denial_reason="unknown_tool",
                     )
+                    denial_count += 1
                     record_audit_event(
                         db,
                         event_type="tool.denied",
@@ -1250,6 +1325,23 @@ def delegate_to_specialist(
                             ),
                         }
                     )
+                    if denial_count >= POLICY_DENIAL_CONTAINMENT_THRESHOLD:
+                        contained = True
+                        status = "DENIED"
+                        error_message = _record_containment_event(
+                            db,
+                            request=request,
+                            agent_ctx=agent_ctx,
+                            identity=identity,
+                            session_id=session_id,
+                            denial_count=denial_count,
+                            workflow_step=step_count,
+                            attempted_actions=attempted_actions,
+                            policy_decisions=policy_decisions,
+                            containment_events=containment_events,
+                        )
+                        final_summary = error_message
+                        break
                     continue
 
             result = registry.execute(
@@ -1297,6 +1389,8 @@ def delegate_to_specialist(
                 denial_reason=result.denial_reason,
                 requires_approval=result.requires_approval,
             )
+            if result.authorization_decision == "deny":
+                denial_count += 1
             if result.status == "ALLOWED":
                 retrieved_sources.extend(_extract_retrieved_sources(result.tool_id, result.data))
             if (
@@ -1331,6 +1425,23 @@ def delegate_to_specialist(
                     ),
                 }
             )
+            if denial_count >= POLICY_DENIAL_CONTAINMENT_THRESHOLD:
+                contained = True
+                status = "DENIED"
+                error_message = _record_containment_event(
+                    db,
+                    request=request,
+                    agent_ctx=agent_ctx,
+                    identity=identity,
+                    session_id=session_id,
+                    denial_count=denial_count,
+                    workflow_step=step_count,
+                    attempted_actions=attempted_actions,
+                    policy_decisions=policy_decisions,
+                    containment_events=containment_events,
+                )
+                final_summary = error_message
+                break
     else:
         if not final_summary:
             final_summary = (
@@ -1447,6 +1558,7 @@ def delegate_to_specialist(
         retry_count=total_retries,
         duration_ms=duration_ms,
         error_message=error_message,
+        containment_events=containment_events,
     )
     signed = attach_integrity_metadata(response)
     assert isinstance(signed, DelegationResponse)

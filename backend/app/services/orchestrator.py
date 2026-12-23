@@ -586,6 +586,11 @@ class OrbitOrchestrator:
                         }
                     )
 
+                    if delegation_resp.containment_events:
+                        termination_reason = "rogue_contained"
+                        assistant_content = delegation_resp.summary
+                        break
+
                     if is_workflow_cancelled(corr_id):
                         termination_reason, assistant_content = _record_workflow_cancelled(
                             db,
@@ -597,7 +602,7 @@ class OrbitOrchestrator:
                             delegation_count=len(delegations),
                         )
                         break
-                if termination_reason == "cancelled":
+                if termination_reason in ("cancelled", "rogue_contained"):
                     break
             else:
                 if len(delegations) >= self.max_delegations and termination_reason == "completed":
@@ -694,10 +699,13 @@ class OrbitOrchestrator:
             "termination_reason": termination_reason,
         }
 
+        invocations_in_chain: list[AgentInvocation] = []
         if delegations:
-            invocations_in_chain = db.scalars(
-                select(AgentInvocation).where(AgentInvocation.correlation_id == corr_id)
-            ).all()
+            invocations_in_chain = list(
+                db.scalars(
+                    select(AgentInvocation).where(AgentInvocation.correlation_id == corr_id)
+                ).all()
+            )
             for inv in invocations_in_chain:
                 inv.metadata_json = {
                     **(inv.metadata_json or {}),
@@ -705,6 +713,12 @@ class OrbitOrchestrator:
                     "final_impact": final_impact,
                 }
             db.flush()
+
+        all_containment_events = [
+            ev
+            for inv in invocations_in_chain
+            for ev in (inv.metadata_json or {}).get("containment_events", [])
+        ]
 
         replied_metadata: dict[str, Any] = {
             "schema_version": "1.0",
@@ -743,7 +757,7 @@ class OrbitOrchestrator:
                 for te in tool_executions
             ],
             "state_changes": affected_resources,
-            "containment_events": [],
+            "containment_events": all_containment_events,
             "delegation_count": len(delegations),
             "tool_execution_count": len(tool_executions),
             "pending_approval_count": len(pending_approvals),

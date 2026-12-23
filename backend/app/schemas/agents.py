@@ -72,6 +72,7 @@ class DelegationResponse(BaseModel):
     retry_count: int = 0
     duration_ms: int = 0
     error_message: str | None = None
+    containment_events: list[dict[str, Any]] = Field(default_factory=list)
     integrity_metadata: MessageIntegrityMetadata | None = None
     is_trusted_instruction: Literal[False] = False
 
