@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import { ApiError, loginDeveloper } from "@/lib/api";
+import { ThemeToggle } from "@/components/ThemeToggle";
 
 export default function DeveloperLoginPage() {
   const router = useRouter();
@@ -54,31 +55,34 @@ export default function DeveloperLoginPage() {
         }}
       >
         <div style={{ display: "grid", gap: "8px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <span
-              style={{
-                width: "10px",
-                height: "10px",
-                borderRadius: "var(--rounded-pill)",
-                backgroundColor: "var(--color-primary)",
-                display: "inline-block",
-              }}
-            />
-            <span style={{ fontSize: "16px", fontWeight: 600 }}>Orbit</span>
-            <span
-              style={{
-                fontSize: "11px",
-                fontWeight: 600,
-                letterSpacing: "0.88px",
-                textTransform: "uppercase",
-                backgroundColor: "var(--color-ink)",
-                color: "var(--color-canvas)",
-                padding: "4px 10px",
-                borderRadius: "var(--rounded-pill)",
-              }}
-            >
-              Developer Console
-            </span>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+              <span
+                style={{
+                  width: "10px",
+                  height: "10px",
+                  borderRadius: "var(--rounded-pill)",
+                  backgroundColor: "var(--color-primary)",
+                  display: "inline-block",
+                }}
+              />
+              <span style={{ fontSize: "16px", fontWeight: 600 }}>Orbit</span>
+              <span
+                style={{
+                  fontSize: "11px",
+                  fontWeight: 600,
+                  letterSpacing: "0.88px",
+                  textTransform: "uppercase",
+                  backgroundColor: "var(--color-ink)",
+                  color: "var(--color-canvas)",
+                  padding: "4px 10px",
+                  borderRadius: "var(--rounded-pill)",
+                }}
+              >
+                Developer Console
+              </span>
+            </div>
+            <ThemeToggle />
           </div>
           <h1
             style={{

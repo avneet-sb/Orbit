@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ReactNode, useEffect, useState } from "react";
 import { ApiError, fetchCurrentUser, logoutUser, UserIdentity } from "@/lib/api";
+import { ThemeToggle } from "@/components/ThemeToggle";
 
 const NAV_ITEMS = [
   { href: "/dashboard", label: "Dashboard" },
@@ -143,6 +144,7 @@ export function AppShell({
                 {user.department ? ` · ${user.department.name}` : ""}
               </div>
             </div>
+            <ThemeToggle />
             <button
               type="button"
               onClick={handleSignOut}
