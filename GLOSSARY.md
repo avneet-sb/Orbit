@@ -53,3 +53,15 @@ The dedicated internal control-plane service (`orbit-sandbox-manager`) that hold
 ## SandboxJob
 
 A Developer-visible, persisted execution record tracking a single disposable container run (correlation, user, allowlisted `scenario_mode`, bounded output previews, exit/timeout state, and destruction timestamp) managed by the **SandboxManager**.
+
+## Correlated Trace
+
+A Developer-only, chronological operational view joining conversation messages, agent invocations, delegations, tool executions, approvals, sandbox jobs, and audit events that share a workflow `correlation_id`, used strictly for observability rather than automated exploit verdicts.
+
+## Environment Reset
+
+A Developer-initiated, audited operation that restores the canonical Acme Technologies baseline dataset and clears test-created state across all testers while preserving Developer accounts, bootstrap configuration, and immutable audit history.
+
+## Tester Reset
+
+A Developer-initiated, audited operation scoped to a single selected tester that clears that tester's conversations, persistent memories, approvals, active sessions, and test-created business artifacts without altering canonical seeded data, other testers, or immutable audit history.

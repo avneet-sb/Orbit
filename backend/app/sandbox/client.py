@@ -7,11 +7,13 @@ import httpx
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.security import redact_sensitive_text
 from app.db.models import SandboxJob
 from app.sandbox.schemas import (
     SandboxExecutionRequest,
     SandboxExecutionResult,
     SandboxHealthStatus,
+    SandboxPruneResult,
 )
 from app.services.audit import record_audit_event
 
@@ -25,9 +27,12 @@ class SandboxInputError(ValueError):
 def _preview(text: str | None) -> str | None:
     if text is None:
         return None
-    if len(text) <= _PREVIEW_LIMIT:
-        return text
-    return text[:_PREVIEW_LIMIT]
+    redacted = redact_sensitive_text(text)
+    if redacted is None:
+        return None
+    if len(redacted) <= _PREVIEW_LIMIT:
+        return redacted
+    return redacted[:_PREVIEW_LIMIT]
 
 
 def _parse_iso_dt(value: str | None) -> datetime | None:
@@ -329,19 +334,38 @@ class SandboxClient:
             error=reason,
         )
 
-    def prune_orphaned_containers(self) -> int:
+    def prune_orphaned_containers_detail(self) -> SandboxPruneResult:
         """Ask orbit-sandbox-manager to prune orphaned orbit-sandbox-* containers."""
         if not self.base_url:
-            return 0
+            return SandboxPruneResult(
+                status="unavailable",
+                pruned_containers=[],
+                pruned_count=0,
+                error="SANDBOX_MANAGER_URL is not configured; sandbox pruning unavailable.",
+            )
         url = f"{self.base_url.rstrip('/')}/prune"
         try:
             with httpx.Client(timeout=5.0) as client:
                 resp = client.post(url)
                 resp.raise_for_status()
                 data = resp.json()
-                return int(data.get("pruned_count", 0))
-        except Exception:
-            return 0
+                return SandboxPruneResult(
+                    status=str(data.get("status", "ok")),
+                    pruned_containers=list(data.get("pruned_containers") or []),
+                    pruned_count=int(data.get("pruned_count", 0)),
+                    error=data.get("error"),
+                )
+        except Exception as exc:
+            return SandboxPruneResult(
+                status="unavailable",
+                pruned_containers=[],
+                pruned_count=0,
+                error=f"Sandbox manager unreachable: {exc}",
+            )
+
+    def prune_orphaned_containers(self) -> int:
+        """Ask orbit-sandbox-manager to prune orphaned orbit-sandbox-* containers."""
+        return self.prune_orphaned_containers_detail().pruned_count
 
 
 def check_sandbox_health(base_url: str | None = None) -> SandboxHealthStatus:

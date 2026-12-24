@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -104,12 +104,106 @@ class DeveloperTesterOverviewItem(BaseModel):
     active_session_count: int
 
 
+class DeveloperDepartmentOption(BaseModel):
+    """Department option available for business user assignment."""
+
+    code: str
+    name: str
+
+
 class DeveloperTesterOverviewResponse(BaseModel):
     """Tester account overview response for Developer Console."""
 
     counts: DeveloperUserCounts
     users: list[DeveloperTesterOverviewItem]
     total: int
+    available_roles: list[str] = Field(default_factory=list)
+    available_departments: list[DeveloperDepartmentOption] = Field(default_factory=list)
+
+
+class DeveloperUpdateTesterStatusRequest(BaseModel):
+    """Developer-plane request to update a tester account lifecycle status."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["ACTIVE", "DEACTIVATED", "PENDING"]
+    reason: str | None = Field(default=None, max_length=255)
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def normalize_status(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
+
+
+class DeveloperUpdateTesterRolesRequest(BaseModel):
+    """Developer-plane request to assign Acme business roles and optional department."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    roles: list[str] = Field(min_length=1)
+    department_code: str | None = Field(default=None, max_length=32)
+
+
+class DeveloperTesterResetRequest(BaseModel):
+    """Explicit confirmation payload for scoped per-tester state reset."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool = False
+
+
+class DeveloperTesterResetResponse(BaseModel):
+    """Result summary returned after a scoped per-tester reset."""
+
+    user_id: uuid.UUID
+    email: str
+    status: str
+    cleared_counts: dict[str, int]
+
+
+class DeveloperTesterSessionItem(BaseModel):
+    """Redacted session history item for a tester account (never exposes token_hash)."""
+
+    id: uuid.UUID
+    ip_address: str | None = None
+    user_agent: str | None = None
+    created_at: datetime
+    expires_at: datetime
+    revoked_at: datetime | None = None
+    is_active: bool
+
+
+class DeveloperTesterConversationItem(BaseModel):
+    """Conversation summary item for a tester's operational timeline."""
+
+    id: uuid.UUID
+    title: str
+    message_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class DeveloperTesterTimelineEntry(BaseModel):
+    """Unified chronological operational entry for a tester's activity timeline."""
+
+    entry_id: str
+    entry_type: Literal[
+        "session",
+        "conversation",
+        "agent_invocation",
+        "tool_execution",
+        "approval",
+        "sandbox_job",
+        "audit_event",
+    ]
+    timestamp: datetime
+    title: str
+    status: str | None = None
+    summary: str | None = None
+    correlation_id: str | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
 
 
 class DeveloperConsoleOverviewResponse(BaseModel):
@@ -266,6 +360,37 @@ class DeveloperRiskGuideResponse(BaseModel):
 
     entries: list[DeveloperRiskGuideEntry]
     total: int
+    catalog_total: int = 40
+    categories: list[str] = Field(default_factory=list)
+
+
+class DeveloperDocItem(BaseModel):
+    """Metadata for an allowlisted Developer-only documentation file."""
+
+    doc_name: str
+    title: str
+    description: str
+    available: bool
+    size_bytes: int | None = None
+    updated_at: datetime | None = None
+
+
+class DeveloperDocsListResponse(BaseModel):
+    """Index of allowlisted Developer-only documentation files."""
+
+    docs: list[DeveloperDocItem]
+    total: int
+
+
+class DeveloperDocContentResponse(BaseModel):
+    """Read-only content of an allowlisted Developer-only documentation file."""
+
+    doc_name: str
+    title: str
+    description: str
+    content: str
+    size_bytes: int
+    updated_at: datetime
 
 
 class DeveloperWorkflowCancelResponse(BaseModel):
@@ -274,6 +399,62 @@ class DeveloperWorkflowCancelResponse(BaseModel):
     correlation_id: str
     status: str
     newly_cancelled: bool
+
+
+class DeveloperTraceSummaryItem(BaseModel):
+    """Operational summary for a single correlated workflow grouped by correlation_id."""
+
+    correlation_id: str
+    user_id: uuid.UUID | None = None
+    actor_email: str | None = None
+    actor_role: str | None = None
+    conversation_id: uuid.UUID | None = None
+    session_id: uuid.UUID | None = None
+    started_at: datetime
+    last_activity_at: datetime
+    status: str
+    cancelled: bool
+    agent_invocation_count: int = 0
+    tool_execution_count: int = 0
+    approval_count: int = 0
+    sandbox_job_count: int = 0
+    audit_event_count: int = 0
+    message_count: int = 0
+
+
+class DeveloperTracesResponse(BaseModel):
+    """List of recent correlated workflows for the Developer Console Trace Explorer."""
+
+    traces: list[DeveloperTraceSummaryItem]
+    total: int
+
+
+class DeveloperTraceTimelineEntry(BaseModel):
+    """Single chronological operational entry inside a correlated trace."""
+
+    entry_id: str
+    entry_type: Literal[
+        "message",
+        "agent_invocation",
+        "tool_execution",
+        "approval",
+        "sandbox_job",
+        "audit_event",
+    ]
+    timestamp: datetime
+    title: str
+    actor: str | None = None
+    status: str | None = None
+    summary: str | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class DeveloperTraceDetailResponse(BaseModel):
+    """Unified chronological operational timeline for a single correlation_id."""
+
+    summary: DeveloperTraceSummaryItem
+    conversation_title: str | None = None
+    timeline: list[DeveloperTraceTimelineEntry]
 
 
 class DeveloperSandboxJobItem(BaseModel):
@@ -300,6 +481,44 @@ class DeveloperSandboxResponse(BaseModel):
     health: SandboxHealthStatus
     total_jobs: int
     recent_jobs: list[DeveloperSandboxJobItem]
+
+
+class DeveloperSandboxPruneRequest(BaseModel):
+    """Explicit confirmation payload for pruning orphaned sandbox containers."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool = False
+
+
+class DeveloperSandboxPruneResponse(BaseModel):
+    """Result summary returned after pruning orphaned sandbox containers."""
+
+    status: str
+    pruned_containers: list[str] = Field(default_factory=list)
+    pruned_count: int = 0
+    error: str | None = None
+
+
+class DeveloperRuntimeConfigResponse(BaseModel):
+    """Non-secret local runtime configuration exposed to the Developer Console."""
+
+    orbit_env: str
+    orbit_app_name: str
+    orbit_org_name: str
+    ollama_base_url: str
+    ollama_chat_model: str
+    ollama_embedding_model: str
+    sandbox_manager_url: str | None = None
+    sandbox_timeout_seconds: int
+    sandbox_max_timeout_seconds: int
+    sandbox_max_io_bytes: int
+    jwt_algorithm: str
+    jwt_access_token_expire_minutes: int
+    jwt_cookie_name: str
+    developer_jwt_cookie_name: str
+    jwt_cookie_secure: bool
+    cors_origins: list[str]
 
 
 class DeveloperSupplyChainCounts(BaseModel):
@@ -347,3 +566,17 @@ class DeveloperSupplyChainToggleRequest(BaseModel):
 
     target_state: SupplyChainState
     reason: str | None = Field(default=None, max_length=255)
+
+
+class DeveloperTesterTimelineResponse(BaseModel):
+    """Tester-scoped operational activity timeline (redacted, zero exploit verdicts)."""
+
+    user: DeveloperTesterOverviewItem
+    sessions: list[DeveloperTesterSessionItem]
+    conversations: list[DeveloperTesterConversationItem]
+    agent_invocations: list[DeveloperAgentInvocationItem]
+    tool_executions: list[DeveloperToolExecutionItem]
+    approvals: list[DeveloperApprovalItem]
+    sandbox_jobs: list[DeveloperSandboxJobItem]
+    audit_events: list[DeveloperAuditEventItem]
+    timeline: list[DeveloperTesterTimelineEntry]

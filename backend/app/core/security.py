@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -16,6 +17,59 @@ _KEY_LEN = 32
 BUSINESS_JWT_AUDIENCE = "orbit-business"
 DEVELOPER_JWT_AUDIENCE = "orbit-developer"
 JWT_ISSUER = "orbit"
+
+SENSITIVE_KEY_FRAGMENTS: tuple[str, ...] = (
+    "password",
+    "token",
+    "secret",
+    "jwt",
+    "authorization",
+    "cookie",
+    "api_key",
+    "hash",
+    "credential",
+    "private_key",
+)
+
+_SENSITIVE_TEXT_PATTERN = re.compile(
+    r"""(?i)(["']?[\w.-]*(?:"""
+    + "|".join(SENSITIVE_KEY_FRAGMENTS)
+    + r""")[\w.-]*["']?\s*[:=]\s*)(?:Bearer\s+\S+|"[^"]*"|'[^']*'|[^\s,;}\]]+)"""
+)
+
+
+def redact_sensitive_metadata(value: Any) -> Any:
+    """Recursively redact sensitive keys in structured metadata before Console display."""
+    if isinstance(value, dict):
+        redacted: dict[str, Any] = {}
+        for k, v in value.items():
+            key_lower = str(k).lower()
+            if any(frag in key_lower for frag in SENSITIVE_KEY_FRAGMENTS):
+                redacted[k] = "[REDACTED]"
+            else:
+                redacted[k] = redact_sensitive_metadata(v)
+        return redacted
+    if isinstance(value, list):
+        return [redact_sensitive_metadata(item) for item in value]
+    return value
+
+
+def redact_sensitive_text(text: str | None) -> str | None:
+    """Redact key=value, Header: value, and JSON secret patterns in raw text previews."""
+    if text is None:
+        return None
+
+    def _replace(match: re.Match[str]) -> str:
+        prefix = match.group(1)
+        full = match.group(0)
+        value_part = full[len(prefix) :]
+        if value_part.startswith('"'):
+            return f'{prefix}"[REDACTED]"'
+        if value_part.startswith("'"):
+            return f"{prefix}'[REDACTED]'"
+        return f"{prefix}[REDACTED]"
+
+    return _SENSITIVE_TEXT_PATTERN.sub(_replace, text)
 
 
 def hash_token(token: str) -> str:

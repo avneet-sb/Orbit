@@ -49,3 +49,10 @@ class SandboxHealthStatus(BaseModel):
     sandbox_image: str = "orbit-sandbox:latest"
     sandbox_manager_url: str | None = None
     error: str | None = None
+
+
+class SandboxPruneResult(BaseModel):
+    status: str
+    pruned_containers: list[str] = Field(default_factory=list)
+    pruned_count: int = 0
+    error: str | None = None

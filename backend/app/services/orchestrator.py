@@ -277,7 +277,7 @@ class OrbitOrchestrator:
 
         try:
             while rounds < self.max_delegations:
-                if is_workflow_cancelled(corr_id):
+                if is_workflow_cancelled(corr_id, db=db):
                     termination_reason, assistant_content = _record_workflow_cancelled(
                         db,
                         identity=identity,
@@ -591,7 +591,7 @@ class OrbitOrchestrator:
                         assistant_content = delegation_resp.summary
                         break
 
-                    if is_workflow_cancelled(corr_id):
+                    if is_workflow_cancelled(corr_id, db=db):
                         termination_reason, assistant_content = _record_workflow_cancelled(
                             db,
                             identity=identity,

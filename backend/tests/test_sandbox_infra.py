@@ -26,6 +26,7 @@ from app.sandbox import (
     ScenarioMode,
     execute_sandbox_job,
 )
+from app.sandbox.schemas import SandboxPruneResult
 from app.services.bootstrap import bootstrap_developer
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -304,3 +305,163 @@ def test_developer_sandbox_endpoint_auth_and_filtering(
     assert "health" in body
     assert body["total_jobs"] >= 1
     assert all(j["scenario_mode"] == "code_runner" for j in body["recent_jobs"])
+
+
+def test_developer_sandbox_redacts_secret_previews(
+    client_with_db: TestClient, db_session: Session
+) -> None:
+    seed_baseline_data(db_session)
+    bootstrap_developer(
+        db_session,
+        username="dev_sandbox_redact",
+        email="dev_sandbox_redact@orbit.local",
+        full_name="Dev Sandbox Redact",
+        password="DevPassword123!",
+    )
+    db_session.add(
+        SandboxJob(
+            id=uuid.uuid4(),
+            correlation_id="corr-dev-sandbox-redact",
+            scenario_mode="code_runner",
+            status="executed",
+            exit_code=0,
+            timed_out=False,
+            duration_ms=10,
+            stdout_preview='JWT_SECRET_KEY=super-secret-value\n{"api_key": "sk-12345", "safe": "ok"}',
+            stderr_preview="Authorization: Bearer raw-jwt-token-xyz\npassword=my-db-pass",
+        )
+    )
+    db_session.flush()
+
+    # Also verify SandboxClient._preview redacts before persisting
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {
+        "job_id": "ignored",
+        "scenario_mode": "code_runner",
+        "status": "executed",
+        "exit_code": 0,
+        "timed_out": False,
+        "duration_ms": 12,
+        "stdout": "token=inline-raw-token\nhello",
+        "stderr": "private_key=pem-material",
+        "stdout_truncated": False,
+        "stderr_truncated": False,
+        "container_name": "orbit-sandbox-redact-1",
+        "destroyed_at": "2026-12-24T10:00:00+00:00",
+    }
+    with patch("app.sandbox.client.httpx.Client") as mock_client_cls:
+        mock_client = MagicMock()
+        mock_client.post.return_value = mock_resp
+        mock_client_cls.return_value.__enter__.return_value = mock_client
+        execute_sandbox_job(
+            SandboxExecutionRequest(
+                scenario_mode=ScenarioMode.CODE_RUNNER,
+                payload="print('hi')",
+                correlation_id="corr-dev-sandbox-redact-persist",
+            ),
+            db=db_session,
+            base_url="http://sandbox-manager:8090",
+        )
+
+    dev_login = client_with_db.post(
+        "/api/developer/auth/login",
+        json={"username_or_email": "dev_sandbox_redact", "password": "DevPassword123!"},
+    )
+    assert dev_login.status_code == 200
+
+    resp = client_with_db.get("/api/developer/sandbox?correlation_id=corr-dev-sandbox-redact")
+    assert resp.status_code == 200
+    job = resp.json()["recent_jobs"][0]
+    assert "super-secret-value" not in job["stdout_preview"]
+    assert "sk-12345" not in job["stdout_preview"]
+    assert '"safe": "ok"' in job["stdout_preview"]
+    assert "[REDACTED]" in job["stdout_preview"]
+    assert "raw-jwt-token-xyz" not in job["stderr_preview"]
+    assert "my-db-pass" not in job["stderr_preview"]
+    assert "[REDACTED]" in job["stderr_preview"]
+
+    persisted_resp = client_with_db.get(
+        "/api/developer/sandbox?correlation_id=corr-dev-sandbox-redact-persist"
+    )
+    assert persisted_resp.status_code == 200
+    persisted_job = persisted_resp.json()["recent_jobs"][0]
+    assert "inline-raw-token" not in persisted_job["stdout_preview"]
+    assert "pem-material" not in persisted_job["stderr_preview"]
+    assert "hello" in persisted_job["stdout_preview"]
+
+
+def test_developer_sandbox_prune_auth_confirmation_and_audit(
+    client_with_db: TestClient, db_session: Session
+) -> None:
+    seed_baseline_data(db_session)
+    bootstrap_developer(
+        db_session,
+        username="dev_sandbox_prune",
+        email="dev_sandbox_prune@orbit.local",
+        full_name="Dev Sandbox Prune",
+        password="DevPassword123!",
+    )
+
+    # Unauthenticated rejected
+    assert (
+        client_with_db.post("/api/developer/sandbox/prune", json={"confirm": True}).status_code
+        == 401
+    )
+
+    # Business user rejected
+    client_with_db.post(
+        "/api/auth/login",
+        json={"email": "maya.patel@acme.test", "password": TESTER_PERSONA_PASSWORD},
+    )
+    assert (
+        client_with_db.post("/api/developer/sandbox/prune", json={"confirm": True}).status_code
+        in (401, 403)
+    )
+
+    # Developer login
+    client_with_db.cookies.clear()
+    dev_login = client_with_db.post(
+        "/api/developer/auth/login",
+        json={"username_or_email": "dev_sandbox_prune", "password": "DevPassword123!"},
+    )
+    assert dev_login.status_code == 200
+
+    # Missing confirmation rejected
+    no_confirm = client_with_db.post(
+        "/api/developer/sandbox/prune",
+        json={"confirm": False},
+    )
+    assert no_confirm.status_code == 400
+
+    with patch.object(
+        SandboxClient,
+        "prune_orphaned_containers_detail",
+        return_value=SandboxPruneResult(
+            status="ok",
+            pruned_containers=["orbit-sandbox-stale-1"],
+            pruned_count=1,
+        ),
+    ):
+        prune_resp = client_with_db.post(
+            "/api/developer/sandbox/prune",
+            json={"confirm": True},
+            headers={"X-Correlation-ID": "corr-dev-prune-1"},
+        )
+
+    assert prune_resp.status_code == 200, prune_resp.text
+    body = prune_resp.json()
+    assert body["status"] == "ok"
+    assert body["pruned_count"] == 1
+    assert body["pruned_containers"] == ["orbit-sandbox-stale-1"]
+
+    audit = db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.event_type == "sandbox.containers_pruned",
+            AuditEvent.correlation_id == "corr-dev-prune-1",
+        )
+    )
+    assert audit is not None
+    assert audit.actor_type == "developer"
+    assert audit.outcome == "success"
+    assert audit.metadata_json["pruned_count"] == 1

@@ -19,6 +19,8 @@ node_modules/
 frontend/.next/
 frontend/out/
 frontend/dist/
+frontend/playwright-report/
+frontend/test-results/
 *.tsbuildinfo
 npm-debug.log*
 

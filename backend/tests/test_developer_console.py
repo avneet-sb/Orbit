@@ -357,12 +357,31 @@ def test_developer_console_inspection_endpoints_and_redaction(
     overview_data = overview_resp.json()
     assert overview_data["developer"]["username"] == "orbit-dev"
     assert "health" in overview_data
+    assert "sandbox" in overview_data["health"]["checks"]
     assert "user_counts" in overview_data
     assert isinstance(overview_data["active_testing_sessions"], int)
 
+    config_resp = client.get("/api/developer/config")
+    assert config_resp.status_code == 200
+    config_data = config_resp.json()
+    assert "orbit_env" in config_data
+    assert "ollama_base_url" in config_data
+    assert "ollama_chat_model" in config_data
+    assert "ollama_embedding_model" in config_data
+    assert "sandbox_timeout_seconds" in config_data
+    assert "sandbox_max_timeout_seconds" in config_data
+    assert "sandbox_max_io_bytes" in config_data
+    assert "jwt_algorithm" in config_data
+    assert "jwt_access_token_expire_minutes" in config_data
+    assert "cors_origins" in config_data
+    assert "jwt_secret_key" not in config_data
+    assert "database_url" not in config_data
+    assert "test_database_url" not in config_data
+    assert get_settings().jwt_secret_key not in config_resp.text
+
     # Ensure zero automated validation or exploit-scoring fields appear anywhere
     combined_text = (
-        health_resp.text + users_resp.text + audit_resp.text + overview_resp.text
+        health_resp.text + users_resp.text + audit_resp.text + overview_resp.text + config_resp.text
     )
     for forbidden in (
         "Not tested",
@@ -384,4 +403,24 @@ def test_developer_console_inspection_endpoints_and_redaction(
         "inspect_tester_accounts",
         "inspect_audit_events",
         "inspect_console_overview",
+        "inspect_runtime_config",
     }.issubset(actions)
+
+
+def test_developer_config_rejects_unauthenticated_and_tester(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    _create_active_user(
+        db_session,
+        email="tester.config@acme.test",
+        full_name="Tester Config",
+        role_name="Super Admin",
+    )
+    assert client.get("/api/developer/config").status_code == 401
+
+    client.post(
+        "/api/auth/login",
+        json={"email": "tester.config@acme.test", "password": "StrongPassword123!"},
+    )
+    assert client.get("/api/developer/config").status_code in (401, 403)

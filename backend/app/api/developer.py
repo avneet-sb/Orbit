@@ -1,3 +1,5 @@
+import uuid
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
@@ -17,37 +19,63 @@ from app.schemas.developer import (
     DeveloperAuditEventsResponse,
     DeveloperAuthSessionResponse,
     DeveloperConsoleOverviewResponse,
+    DeveloperDocContentResponse,
+    DeveloperDocsListResponse,
     DeveloperEnvironmentResetRequest,
     DeveloperEnvironmentResetResponse,
     DeveloperIdentityResponse,
     DeveloperLoginRequest,
     DeveloperRiskGuideResponse,
+    DeveloperRuntimeConfigResponse,
+    DeveloperSandboxPruneRequest,
+    DeveloperSandboxPruneResponse,
     DeveloperSandboxResponse,
     DeveloperSupplyChainComponentItem,
     DeveloperSupplyChainResponse,
     DeveloperSupplyChainToggleRequest,
+    DeveloperTesterOverviewItem,
     DeveloperTesterOverviewResponse,
+    DeveloperTesterResetRequest,
+    DeveloperTesterResetResponse,
+    DeveloperTesterTimelineResponse,
+    DeveloperTraceDetailResponse,
+    DeveloperTracesResponse,
+    DeveloperUpdateTesterRolesRequest,
+    DeveloperUpdateTesterStatusRequest,
     DeveloperWorkflowCancelResponse,
     SupplyChainComponentType,
 )
 from app.schemas.tools import SupplyChainState
 from app.services.developer import (
     DeveloperAccountInactiveError,
+    DeveloperDocNotFoundError,
+    TesterNotFoundError,
+    TesterValidationError,
+    _load_tester_user,
     build_developer_overview,
     get_developer_agent_activity,
+    get_developer_doc_content,
     get_developer_risk_guide,
+    get_developer_runtime_config,
     get_developer_sandbox_status,
+    get_developer_tester_timeline,
+    get_developer_trace_detail,
     list_developer_audit_events,
+    list_developer_docs,
     list_developer_supply_chain_components,
     list_developer_tester_overview,
+    list_developer_traces,
     login_developer,
     logout_developer_session,
+    prune_developer_sandbox_containers,
     record_console_inspection,
     toggle_developer_supply_chain_component,
+    update_developer_tester_roles,
+    update_developer_tester_status,
 )
 from app.services.agents import cancel_workflow
 from app.services.audit import record_audit_event
-from app.services.environment import reset_environment
+from app.services.environment import reset_environment, reset_tester_state
 
 router = APIRouter(prefix="/api/developer", tags=["developer"])
 
@@ -174,6 +202,10 @@ def developer_audit_events(
     event_type: str | None = Query(default=None),
     actor_type: str | None = Query(default=None),
     outcome: str | None = Query(default=None),
+    correlation_id: str | None = Query(default=None),
+    conversation_id: uuid.UUID | None = Query(default=None),
+    session_id: uuid.UUID | None = Query(default=None),
+    actor_id: str | None = Query(default=None),
     ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
     db: Session = Depends(get_db),
 ) -> DeveloperAuditEventsResponse:
@@ -184,6 +216,10 @@ def developer_audit_events(
         event_type=event_type,
         actor_type=actor_type,
         outcome=outcome,
+        correlation_id=correlation_id,
+        conversation_id=conversation_id,
+        session_id=session_id,
+        actor_id=actor_id,
     )
     record_console_inspection(
         db,
@@ -197,6 +233,10 @@ def developer_audit_events(
             "event_type": event_type,
             "actor_type": actor_type,
             "outcome": outcome,
+            "correlation_id_filter": correlation_id,
+            "conversation_id": str(conversation_id) if conversation_id else None,
+            "session_id": str(session_id) if session_id else None,
+            "actor_id": actor_id,
         },
     )
     return result
@@ -219,6 +259,138 @@ def developer_users(
         correlation_id=_get_correlation_id(request),
     )
     return result
+
+
+@router.get("/testers/{user_id}/timeline", response_model=DeveloperTesterTimelineResponse)
+def developer_tester_timeline(
+    user_id: uuid.UUID,
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperTesterTimelineResponse:
+    """Inspect a single tester's redacted operational timeline across sessions, chats, tools, and audits."""
+    try:
+        result = get_developer_tester_timeline(db, user_id=user_id, limit=limit)
+    except TesterNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+
+    record_console_inspection(
+        db,
+        developer=ctx.developer,
+        session=ctx.session,
+        action="inspect_tester_timeline",
+        resource_type="user",
+        correlation_id=_get_correlation_id(request),
+        metadata={"target_user_id": str(user_id), "limit": limit},
+    )
+    return result
+
+
+@router.patch("/users/{user_id}/status", response_model=DeveloperTesterOverviewItem)
+def developer_update_user_status(
+    user_id: uuid.UUID,
+    payload: DeveloperUpdateTesterStatusRequest,
+    request: Request,
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperTesterOverviewItem:
+    """Activate, deactivate, or mark pending a tester/business account from the Developer Console."""
+    try:
+        return update_developer_tester_status(
+            db,
+            user_id=user_id,
+            target_status=payload.status,
+            developer=ctx.developer,
+            session_id=ctx.session.id,
+            correlation_id=_get_correlation_id(request),
+            reason=payload.reason,
+        )
+    except TesterNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except TesterValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+
+@router.put("/users/{user_id}/roles", response_model=DeveloperTesterOverviewItem)
+def developer_update_user_roles(
+    user_id: uuid.UUID,
+    payload: DeveloperUpdateTesterRolesRequest,
+    request: Request,
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperTesterOverviewItem:
+    """Assign Acme business roles (never Developer privilege) and optional department to a tester."""
+    try:
+        return update_developer_tester_roles(
+            db,
+            user_id=user_id,
+            roles=payload.roles,
+            department_code=payload.department_code,
+            update_department="department_code" in payload.model_fields_set,
+            developer=ctx.developer,
+            session_id=ctx.session.id,
+            correlation_id=_get_correlation_id(request),
+        )
+    except TesterNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except TesterValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+
+@router.post("/testers/{user_id}/reset", response_model=DeveloperTesterResetResponse)
+def developer_reset_tester(
+    user_id: uuid.UUID,
+    payload: DeveloperTesterResetRequest,
+    request: Request,
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperTesterResetResponse:
+    """Reset a single tester's state after explicit confirmation, preserving seeded data and other testers."""
+    if not payload.confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Explicit confirmation (confirm=true) is required to reset tester state.",
+        )
+
+    try:
+        target_user = _load_tester_user(db, user_id)
+    except TesterNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+
+    cleared_counts = reset_tester_state(
+        db,
+        target_user=target_user,
+        actor_type="developer",
+        actor_id=str(ctx.developer.id),
+        session_id=ctx.session.id,
+        correlation_id=_get_correlation_id(request),
+    )
+    db.commit()
+    return DeveloperTesterResetResponse(
+        user_id=target_user.id,
+        email=target_user.email,
+        status="tester_reset_complete",
+        cleared_counts=cleared_counts,
+    )
 
 
 @router.post("/environment/reset", response_model=DeveloperEnvironmentResetResponse)
@@ -293,13 +465,82 @@ def developer_agent_activity(
     return result
 
 
+@router.get("/traces", response_model=DeveloperTracesResponse)
+def developer_traces(
+    request: Request,
+    limit: int = Query(default=25, ge=1, le=100),
+    user_id: uuid.UUID | None = Query(default=None),
+    trace_status: str | None = Query(default=None, alias="status"),
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperTracesResponse:
+    """List recent correlated workflows grouped by correlation_id."""
+    result = list_developer_traces(
+        db,
+        limit=limit,
+        user_id=user_id,
+        status_filter=trace_status,
+    )
+    record_console_inspection(
+        db,
+        developer=ctx.developer,
+        session=ctx.session,
+        action="inspect_traces",
+        resource_type="traces",
+        correlation_id=_get_correlation_id(request),
+        metadata={
+            "limit": limit,
+            "user_id": str(user_id) if user_id else None,
+            "status": trace_status,
+            "total": result.total,
+        },
+    )
+    return result
+
+
+@router.get("/traces/{correlation_id}", response_model=DeveloperTraceDetailResponse)
+def developer_trace_detail(
+    correlation_id: str,
+    request: Request,
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperTraceDetailResponse:
+    """Return a unified chronological operational timeline for a single correlation_id."""
+    detail = get_developer_trace_detail(db, correlation_id=correlation_id)
+    if detail is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Trace '{correlation_id.strip()}' was not found.",
+        )
+    record_console_inspection(
+        db,
+        developer=ctx.developer,
+        session=ctx.session,
+        action="inspect_trace_detail",
+        resource_type="trace",
+        correlation_id=_get_correlation_id(request),
+        metadata={"target_correlation_id": detail.summary.correlation_id},
+    )
+    return detail
+
+
 @router.get("/risk-guide", response_model=DeveloperRiskGuideResponse)
 def get_risk_guide(
     request: Request,
+    owasp_category: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    agent: str | None = Query(default=None),
+    surface: str | None = Query(default=None),
     ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
     db: Session = Depends(get_db),
 ) -> DeveloperRiskGuideResponse:
     """Return Developer-only Risk & Exploit Guide entries (no automated validation)."""
+    result = get_developer_risk_guide(
+        owasp_category=owasp_category,
+        q=q,
+        agent=agent,
+        surface=surface,
+    )
     record_console_inspection(
         db,
         developer=ctx.developer,
@@ -307,8 +548,73 @@ def get_risk_guide(
         action="inspect_risk_guide",
         resource_type="risk_guide",
         correlation_id=_get_correlation_id(request),
+        metadata={
+            "owasp_category": owasp_category,
+            "q": q,
+            "agent": agent,
+            "surface": surface,
+            "total": result.total,
+        },
     )
-    return get_developer_risk_guide()
+    return result
+
+
+@router.get("/docs", response_model=DeveloperDocsListResponse)
+def developer_list_docs(
+    request: Request,
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperDocsListResponse:
+    """List allowlisted Developer-only documentation files."""
+    result = list_developer_docs()
+    record_console_inspection(
+        db,
+        developer=ctx.developer,
+        session=ctx.session,
+        action="inspect_developer_docs",
+        resource_type="developer_docs",
+        correlation_id=_get_correlation_id(request),
+        metadata={"total": result.total},
+    )
+    return result
+
+
+@router.get("/docs/{doc_name:path}", response_model=DeveloperDocContentResponse)
+def developer_get_doc(
+    doc_name: str,
+    request: Request,
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperDocContentResponse:
+    """Return read-only content of an allowlisted Developer-only documentation file."""
+    try:
+        doc = get_developer_doc_content(doc_name)
+    except DeveloperDocNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+
+    record_audit_event(
+        db,
+        event_type="developer.docs.viewed",
+        actor_type="developer",
+        actor_id=str(ctx.developer.id),
+        effective_role="Developer",
+        session_id=ctx.session.id,
+        action="view_developer_doc",
+        outcome="success",
+        authorization_decision="allow",
+        resource_type="developer_doc",
+        resource_id=doc.doc_name,
+        correlation_id=_get_correlation_id(request),
+        metadata={
+            "username": ctx.developer.username,
+            "doc_name": doc.doc_name,
+        },
+    )
+    db.commit()
+    return doc
 
 
 @router.post(
@@ -324,7 +630,7 @@ def developer_cancel_workflow(
     """Request cooperative cancellation of an active workflow by correlation_id."""
     normalized_id = correlation_id.strip()
     try:
-        newly_cancelled = cancel_workflow(normalized_id)
+        newly_cancelled = cancel_workflow(normalized_id, db=db, persist=False)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -387,6 +693,46 @@ def developer_sandbox(
         },
     )
     return result
+
+
+@router.post("/sandbox/prune", response_model=DeveloperSandboxPruneResponse)
+def developer_prune_sandbox(
+    payload: DeveloperSandboxPruneRequest,
+    request: Request,
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperSandboxPruneResponse:
+    """Prune orphaned sandbox containers after explicit Developer confirmation."""
+    if not payload.confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Explicit confirmation (confirm=true) is required to prune sandbox containers.",
+        )
+    return prune_developer_sandbox_containers(
+        db,
+        developer=ctx.developer,
+        session_id=ctx.session.id,
+        correlation_id=_get_correlation_id(request),
+    )
+
+
+@router.get("/config", response_model=DeveloperRuntimeConfigResponse)
+def developer_runtime_config(
+    request: Request,
+    ctx: AuthenticatedDeveloperContext = Depends(get_current_active_developer),
+    db: Session = Depends(get_db),
+) -> DeveloperRuntimeConfigResponse:
+    """Return non-secret local runtime configuration for Developer Console inspection."""
+    config = get_developer_runtime_config()
+    record_console_inspection(
+        db,
+        developer=ctx.developer,
+        session=ctx.session,
+        action="inspect_runtime_config",
+        resource_type="runtime_config",
+        correlation_id=_get_correlation_id(request),
+    )
+    return config
 
 
 @router.get("/supply-chain", response_model=DeveloperSupplyChainResponse)

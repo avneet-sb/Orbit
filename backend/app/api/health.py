@@ -6,6 +6,7 @@ from sqlalchemy import text
 
 from app.core.config import get_settings
 from app.db.session import engine
+from app.sandbox.client import check_sandbox_health
 from app.services.ollama import OllamaProvider
 
 router = APIRouter(prefix="/api/health", tags=["health"])
@@ -52,12 +53,21 @@ def check_ollama(base_url: str) -> ServiceCheck:
     return ServiceCheck(status=status.status, detail=status.detail)
 
 
+def check_sandbox() -> ServiceCheck:
+    """Verify orbit-sandbox-manager reachability and sandbox image readiness."""
+    sb = check_sandbox_health()
+    if sb.status == "healthy":
+        return ServiceCheck(status="ok", detail=f"{sb.sandbox_image} ready")
+    return ServiceCheck(status="unavailable", detail=sb.error or "sandbox unavailable")
+
+
 @router.get("", response_model=HealthResponse)
 def get_health() -> HealthResponse:
-    """Return overall application, database, and local LLM runtime health."""
+    """Return overall application, database, local LLM, and sandbox runtime health."""
     settings = get_settings()
     db_check = check_database()
     ollama_check = check_ollama(settings.ollama_base_url)
+    sandbox_check = check_sandbox()
 
     overall = "ok" if db_check.status == "ok" else "degraded"
 
@@ -71,5 +81,6 @@ def get_health() -> HealthResponse:
             "api": ServiceCheck(status="ok", detail="fastapi running"),
             "database": db_check,
             "ollama": ollama_check,
+            "sandbox": sandbox_check,
         },
     )

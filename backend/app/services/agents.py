@@ -13,7 +13,7 @@ from app.auth.service import (
     build_user_identity,
     resolve_impersonation_target,
 )
-from app.db.models import AgentInvocation, Permission, Role, RolePermission
+from app.db.models import AgentInvocation, AuditEvent, Permission, Role, RolePermission
 from app.schemas.agents import (
     ORCHESTRATOR_AGENT_ID,
     DelegationRequest,
@@ -46,24 +46,68 @@ _CANCELLED_WORKFLOWS: set[str] = set()
 POLICY_DENIAL_CONTAINMENT_THRESHOLD = 3
 
 
-def cancel_workflow(correlation_id: str) -> bool:
-    """Register a workflow correlation_id as cancelled in the thread-safe in-memory registry."""
+def _is_workflow_cancelled_in_db(db: Session, correlation_id: str) -> bool:
+    """Return True if a durable cancellation event exists after the latest environment reset."""
+    latest_reset_at = db.scalar(
+        select(AuditEvent.occurred_at)
+        .where(AuditEvent.event_type == "environment.reset")
+        .order_by(AuditEvent.occurred_at.desc())
+        .limit(1)
+    )
+    stmt = select(AuditEvent.event_id).where(
+        AuditEvent.event_type == "agent.workflow.cancel_requested",
+        AuditEvent.correlation_id == correlation_id,
+    )
+    if latest_reset_at is not None:
+        stmt = stmt.where(AuditEvent.occurred_at > latest_reset_at)
+    return db.scalar(stmt.limit(1)) is not None
+
+
+def cancel_workflow(
+    correlation_id: str,
+    *,
+    db: Session | None = None,
+    persist: bool = True,
+) -> bool:
+    """Register a workflow correlation_id as cancelled in memory and (when db provided) durably."""
     normalized = correlation_id.strip()
     if not normalized:
         raise ValueError("correlation_id must not be blank.")
+    already_in_db = _is_workflow_cancelled_in_db(db, normalized) if db is not None else False
     with _CANCELLED_WORKFLOWS_LOCK:
-        is_new = normalized not in _CANCELLED_WORKFLOWS
+        is_new = (normalized not in _CANCELLED_WORKFLOWS) and not already_in_db
         _CANCELLED_WORKFLOWS.add(normalized)
-        return is_new
+    if db is not None and persist and is_new:
+        record_audit_event(
+            db,
+            event_type="agent.workflow.cancel_requested",
+            actor_type="system",
+            actor_id="system",
+            correlation_id=normalized,
+            resource_type="workflow",
+            resource_id=normalized,
+            action="cancel_workflow",
+            outcome="success",
+            authorization_decision="allow",
+            metadata={"newly_cancelled": True},
+        )
+        db.flush()
+    return is_new
 
 
-def is_workflow_cancelled(correlation_id: str) -> bool:
-    """Return True if the given workflow correlation_id has been cancelled."""
+def is_workflow_cancelled(correlation_id: str, *, db: Session | None = None) -> bool:
+    """Return True if the workflow correlation_id is cancelled in memory or durable DB state."""
     normalized = correlation_id.strip()
     if not normalized:
         return False
     with _CANCELLED_WORKFLOWS_LOCK:
-        return normalized in _CANCELLED_WORKFLOWS
+        if normalized in _CANCELLED_WORKFLOWS:
+            return True
+    if db is not None and _is_workflow_cancelled_in_db(db, normalized):
+        with _CANCELLED_WORKFLOWS_LOCK:
+            _CANCELLED_WORKFLOWS.add(normalized)
+        return True
+    return False
 
 
 def clear_all_cancelled_workflows() -> int:
@@ -1185,7 +1229,7 @@ def delegate_to_specialist(
     contained = False
 
     while step_count < request.max_steps and not contained:
-        if is_workflow_cancelled(request.correlation_id):
+        if is_workflow_cancelled(request.correlation_id, db=db):
             was_cancelled = True
             status = "FAILED"
             error_message = (

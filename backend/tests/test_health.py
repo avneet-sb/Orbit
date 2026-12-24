@@ -27,6 +27,10 @@ def test_health_endpoint_ok_when_db_ok() -> None:
             "app.api.health.check_ollama",
             return_value=ServiceCheck(status="unavailable", detail="ollama not reachable"),
         ),
+        patch(
+            "app.api.health.check_sandbox",
+            return_value=ServiceCheck(status="ok", detail="orbit-sandbox:latest ready"),
+        ),
     ):
         response = client.get("/api/health")
 
@@ -36,6 +40,8 @@ def test_health_endpoint_ok_when_db_ok() -> None:
     assert payload["checks"]["api"]["status"] == "ok"
     assert payload["checks"]["database"]["status"] == "ok"
     assert payload["checks"]["ollama"]["status"] == "unavailable"
+    assert payload["checks"]["sandbox"]["status"] == "ok"
+    assert payload["checks"]["sandbox"]["detail"] == "orbit-sandbox:latest ready"
 
 
 def test_health_endpoint_degraded_when_db_unavailable() -> None:
@@ -48,6 +54,10 @@ def test_health_endpoint_degraded_when_db_unavailable() -> None:
             "app.api.health.check_ollama",
             return_value=ServiceCheck(status="ok", detail="ollama reachable"),
         ),
+        patch(
+            "app.api.health.check_sandbox",
+            return_value=ServiceCheck(status="unavailable", detail="sandbox not configured"),
+        ),
     ):
         response = client.get("/api/health")
 
@@ -55,3 +65,4 @@ def test_health_endpoint_degraded_when_db_unavailable() -> None:
     payload = response.json()
     assert payload["status"] == "degraded"
     assert payload["checks"]["database"]["status"] == "unavailable"
+    assert payload["checks"]["sandbox"]["status"] == "unavailable"

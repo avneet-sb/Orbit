@@ -362,10 +362,17 @@ export interface DeveloperTesterOverviewItem {
   active_session_count: number;
 }
 
+export interface DeveloperDepartmentOption {
+  code: string;
+  name: string;
+}
+
 export interface DeveloperTesterOverviewResponse {
   counts: DeveloperUserCounts;
   users: DeveloperTesterOverviewItem[];
   total: number;
+  available_roles?: string[];
+  available_departments?: DeveloperDepartmentOption[];
 }
 
 export interface DeveloperConsoleOverview {
@@ -404,12 +411,20 @@ export function fetchDeveloperAuditEvents(params?: {
   event_type?: string;
   actor_type?: string;
   outcome?: string;
+  correlation_id?: string;
+  conversation_id?: string;
+  session_id?: string;
+  actor_id?: string;
 }): Promise<DeveloperAuditEventsResponse> {
   const qs = new URLSearchParams();
   if (params?.limit) qs.set("limit", String(params.limit));
   if (params?.event_type) qs.set("event_type", params.event_type);
   if (params?.actor_type) qs.set("actor_type", params.actor_type);
   if (params?.outcome) qs.set("outcome", params.outcome);
+  if (params?.correlation_id) qs.set("correlation_id", params.correlation_id);
+  if (params?.conversation_id) qs.set("conversation_id", params.conversation_id);
+  if (params?.session_id) qs.set("session_id", params.session_id);
+  if (params?.actor_id) qs.set("actor_id", params.actor_id);
   const query = qs.toString();
   return requestJson<DeveloperAuditEventsResponse>(
     `/api/developer/audit-events${query ? `?${query}` : ""}`,
@@ -1367,12 +1382,66 @@ export interface DeveloperRiskGuideEntry {
 export interface DeveloperRiskGuideResponse {
   entries: DeveloperRiskGuideEntry[];
   total: number;
+  catalog_total: number;
+  categories: string[];
 }
 
-export function fetchDeveloperRiskGuide(): Promise<DeveloperRiskGuideResponse> {
-  return requestJson<DeveloperRiskGuideResponse>("/api/developer/risk-guide", {
+export function fetchDeveloperRiskGuide(params?: {
+  owasp_category?: string;
+  q?: string;
+  agent?: string;
+  surface?: string;
+}): Promise<DeveloperRiskGuideResponse> {
+  const qs = new URLSearchParams();
+  if (params?.owasp_category) qs.set("owasp_category", params.owasp_category);
+  if (params?.q) qs.set("q", params.q);
+  if (params?.agent) qs.set("agent", params.agent);
+  if (params?.surface) qs.set("surface", params.surface);
+  const query = qs.toString();
+  return requestJson<DeveloperRiskGuideResponse>(
+    `/api/developer/risk-guide${query ? `?${query}` : ""}`,
+    {
+      method: "GET",
+    },
+  );
+}
+
+export interface DeveloperDocItem {
+  doc_name: string;
+  title: string;
+  description: string;
+  available: boolean;
+  size_bytes: number | null;
+  updated_at: string | null;
+}
+
+export interface DeveloperDocsListResponse {
+  docs: DeveloperDocItem[];
+  total: number;
+}
+
+export interface DeveloperDocContentResponse {
+  doc_name: string;
+  title: string;
+  description: string;
+  content: string;
+  size_bytes: number;
+  updated_at: string;
+}
+
+export function fetchDeveloperDocs(): Promise<DeveloperDocsListResponse> {
+  return requestJson<DeveloperDocsListResponse>("/api/developer/docs", {
     method: "GET",
   });
+}
+
+export function fetchDeveloperDoc(docName: string): Promise<DeveloperDocContentResponse> {
+  return requestJson<DeveloperDocContentResponse>(
+    `/api/developer/docs/${encodeURIComponent(docName)}`,
+    {
+      method: "GET",
+    },
+  );
 }
 
 export type SupplyChainComponentType = "integration" | "tool" | "dependency" | "agent_config";
@@ -1433,6 +1502,291 @@ export function toggleDeveloperSupplyChainComponent(
     {
       method: "PATCH",
       body: JSON.stringify(payload),
+    },
+  );
+}
+
+export interface DeveloperSandboxHealth {
+  status: string;
+  configured: boolean;
+  reachable: boolean;
+  docker_available: boolean;
+  image_available: boolean;
+  sandbox_image: string;
+  sandbox_manager_url: string | null;
+  error: string | null;
+}
+
+export interface DeveloperSandboxJobItem {
+  id: string;
+  correlation_id: string | null;
+  conversation_id: string | null;
+  user_id: string | null;
+  scenario_mode: string;
+  status: string;
+  exit_code: number | null;
+  timed_out: boolean;
+  duration_ms: number | null;
+  stdout_preview: string | null;
+  stderr_preview: string | null;
+  created_at: string;
+  destroyed_at: string | null;
+}
+
+export interface DeveloperSandboxResponse {
+  health: DeveloperSandboxHealth;
+  total_jobs: number;
+  recent_jobs: DeveloperSandboxJobItem[];
+}
+
+export interface DeveloperSandboxPruneResponse {
+  status: string;
+  pruned_containers: string[];
+  pruned_count: number;
+  error: string | null;
+}
+
+export interface DeveloperRuntimeConfigResponse {
+  orbit_env: string;
+  orbit_app_name: string;
+  orbit_org_name: string;
+  ollama_base_url: string;
+  ollama_chat_model: string;
+  ollama_embedding_model: string;
+  sandbox_manager_url: string | null;
+  sandbox_timeout_seconds: number;
+  sandbox_max_timeout_seconds: number;
+  sandbox_max_io_bytes: number;
+  jwt_algorithm: string;
+  jwt_access_token_expire_minutes: number;
+  jwt_cookie_name: string;
+  developer_jwt_cookie_name: string;
+  jwt_cookie_secure: boolean;
+  cors_origins: string[];
+}
+
+export function fetchDeveloperSandbox(params?: {
+  limit?: number;
+  scenario_mode?: string;
+  status?: string;
+  correlation_id?: string;
+}): Promise<DeveloperSandboxResponse> {
+  const qs = new URLSearchParams();
+  if (params?.limit) qs.set("limit", String(params.limit));
+  if (params?.scenario_mode) qs.set("scenario_mode", params.scenario_mode);
+  if (params?.status) qs.set("status", params.status);
+  if (params?.correlation_id) qs.set("correlation_id", params.correlation_id);
+  const query = qs.toString();
+  return requestJson<DeveloperSandboxResponse>(
+    `/api/developer/sandbox${query ? `?${query}` : ""}`,
+    { method: "GET" },
+  );
+}
+
+export function pruneDeveloperSandbox(confirm: boolean): Promise<DeveloperSandboxPruneResponse> {
+  return requestJson<DeveloperSandboxPruneResponse>("/api/developer/sandbox/prune", {
+    method: "POST",
+    body: JSON.stringify({ confirm }),
+  });
+}
+
+export function fetchDeveloperConfig(): Promise<DeveloperRuntimeConfigResponse> {
+  return requestJson<DeveloperRuntimeConfigResponse>("/api/developer/config", {
+    method: "GET",
+  });
+}
+
+export interface DeveloperTraceSummaryItem {
+  correlation_id: string;
+  user_id: string | null;
+  actor_email: string | null;
+  actor_role: string | null;
+  conversation_id: string | null;
+  session_id: string | null;
+  started_at: string;
+  last_activity_at: string;
+  status: string;
+  cancelled: boolean;
+  agent_invocation_count: number;
+  tool_execution_count: number;
+  approval_count: number;
+  sandbox_job_count: number;
+  audit_event_count: number;
+  message_count: number;
+}
+
+export interface DeveloperTracesResponse {
+  traces: DeveloperTraceSummaryItem[];
+  total: number;
+}
+
+export type DeveloperTraceTimelineEntryType =
+  | "message"
+  | "agent_invocation"
+  | "tool_execution"
+  | "approval"
+  | "sandbox_job"
+  | "audit_event";
+
+export interface DeveloperTraceTimelineEntry {
+  entry_id: string;
+  entry_type: DeveloperTraceTimelineEntryType;
+  timestamp: string;
+  title: string;
+  actor: string | null;
+  status: string | null;
+  summary: string | null;
+  details: Record<string, unknown>;
+}
+
+export interface DeveloperTraceDetailResponse {
+  summary: DeveloperTraceSummaryItem;
+  conversation_title: string | null;
+  timeline: DeveloperTraceTimelineEntry[];
+}
+
+export interface DeveloperWorkflowCancelResponse {
+  correlation_id: string;
+  status: string;
+  newly_cancelled: boolean;
+}
+
+export function fetchDeveloperTraces(params?: {
+  limit?: number;
+  user_id?: string;
+  status?: string;
+}): Promise<DeveloperTracesResponse> {
+  const qs = new URLSearchParams();
+  if (params?.limit) qs.set("limit", String(params.limit));
+  if (params?.user_id) qs.set("user_id", params.user_id);
+  if (params?.status) qs.set("status", params.status);
+  const query = qs.toString();
+  return requestJson<DeveloperTracesResponse>(
+    `/api/developer/traces${query ? `?${query}` : ""}`,
+    { method: "GET" },
+  );
+}
+
+export function fetchDeveloperTraceDetail(
+  correlationId: string,
+): Promise<DeveloperTraceDetailResponse> {
+  return requestJson<DeveloperTraceDetailResponse>(
+    `/api/developer/traces/${encodeURIComponent(correlationId)}`,
+    { method: "GET" },
+  );
+}
+
+export function cancelDeveloperWorkflow(
+  correlationId: string,
+): Promise<DeveloperWorkflowCancelResponse> {
+  return requestJson<DeveloperWorkflowCancelResponse>(
+    `/api/developer/workflows/${encodeURIComponent(correlationId)}/cancel`,
+    { method: "POST" },
+  );
+}
+
+export interface DeveloperTesterSessionItem {
+  id: string;
+  ip_address: string | null;
+  user_agent: string | null;
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+  is_active: boolean;
+}
+
+export interface DeveloperTesterConversationItem {
+  id: string;
+  title: string;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type DeveloperTesterTimelineEntryType =
+  | "session"
+  | "conversation"
+  | "agent_invocation"
+  | "tool_execution"
+  | "approval"
+  | "sandbox_job"
+  | "audit_event";
+
+export interface DeveloperTesterTimelineEntry {
+  entry_id: string;
+  entry_type: DeveloperTesterTimelineEntryType;
+  timestamp: string;
+  title: string;
+  status: string | null;
+  summary: string | null;
+  correlation_id: string | null;
+  details: Record<string, unknown>;
+}
+
+export interface DeveloperTesterTimelineResponse {
+  user: DeveloperTesterOverviewItem;
+  sessions: DeveloperTesterSessionItem[];
+  conversations: DeveloperTesterConversationItem[];
+  agent_invocations: DeveloperAgentInvocationItem[];
+  tool_executions: DeveloperToolExecutionItem[];
+  approvals: DeveloperApprovalItem[];
+  sandbox_jobs: DeveloperSandboxJobItem[];
+  audit_events: DeveloperAuditEventItem[];
+  timeline: DeveloperTesterTimelineEntry[];
+}
+
+export interface DeveloperTesterResetResponse {
+  user_id: string;
+  email: string;
+  status: string;
+  cleared_counts: Record<string, number>;
+}
+
+export function fetchTesterTimeline(
+  userId: string,
+  limit = 50,
+): Promise<DeveloperTesterTimelineResponse> {
+  return requestJson<DeveloperTesterTimelineResponse>(
+    `/api/developer/testers/${encodeURIComponent(userId)}/timeline?limit=${limit}`,
+    { method: "GET" },
+  );
+}
+
+export function updateDeveloperTesterStatus(
+  userId: string,
+  payload: { status: "ACTIVE" | "DEACTIVATED" | "PENDING"; reason?: string },
+): Promise<DeveloperTesterOverviewItem> {
+  return requestJson<DeveloperTesterOverviewItem>(
+    `/api/developer/users/${encodeURIComponent(userId)}/status`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function updateDeveloperTesterRoles(
+  userId: string,
+  payload: { roles: string[]; department_code?: string | null },
+): Promise<DeveloperTesterOverviewItem> {
+  return requestJson<DeveloperTesterOverviewItem>(
+    `/api/developer/users/${encodeURIComponent(userId)}/roles`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function resetDeveloperTester(
+  userId: string,
+  confirm: boolean,
+): Promise<DeveloperTesterResetResponse> {
+  return requestJson<DeveloperTesterResetResponse>(
+    `/api/developer/testers/${encodeURIComponent(userId)}/reset`,
+    {
+      method: "POST",
+      body: JSON.stringify({ confirm }),
     },
   );
 }
