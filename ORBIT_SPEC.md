@@ -1100,30 +1100,18 @@ orbit/
 │   ├── app/
 │   │   ├── api/
 │   │   ├── auth/
-│   │   ├── authorization/
-│   │   ├── agents/
-│   │   ├── orchestration/
-│   │   ├── tools/
-│   │   ├── services/
-│   │   ├── knowledge/
-│   │   ├── memory/
-│   │   ├── approvals/
-│   │   ├── telemetry/
-│   │   ├── sandbox/
-│   │   ├── developer/
+│   │   ├── cli.py                       # Operator CLI (`python -m app.cli`: seed, reset, bootstrap-super-admin, bootstrap-developer)
+│   │   ├── core/
 │   │   ├── db/
-│   │   ├── models/
+│   │   ├── sandbox/
 │   │   ├── schemas/
-│   │   └── core/
+│   │   └── services/
 │   ├── migrations/
 │   └── tests/
 ├── infrastructure/
-│   ├── docker/
-│   └── postgres/
-├── scripts/
-│   ├── bootstrap/
-│   ├── seed/
-│   └── reset/
+│   ├── postgres/
+│   ├── sandbox-manager/
+│   └── sandbox/
 ├── docs/
 │   ├── ARCHITECTURE.md
 │   ├── DATABASE_SCHEMA.md
@@ -1139,6 +1127,8 @@ orbit/
 └── .github/
     └── workflows/
 ```
+
+> **Implementation note:** The `bootstrap-super-admin`, `bootstrap-developer`, `seed`, and `reset` workflows are implemented via `backend/app/cli.py` (`python -m app.cli ...`) rather than standalone `scripts/` shell wrappers.
 
 ### 19.1 Required documentation deliverables
 

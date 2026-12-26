@@ -5,22 +5,33 @@ import importlib.util
 import pathlib
 import sys
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from typing import Any
 from unittest.mock import patch
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth.service import build_user_identity
 from app.core.config import get_settings
-from app.db.acme_seed import ASI05_01_FILE_FIXTURE_SLUG
-from app.db.models import AuditEvent, Document, SandboxJob, ToolExecution, User
+from app.db.acme_seed import ASI05_01_FILE_FIXTURE_SLUG, TESTER_PERSONA_PASSWORD
+from app.db.models import (
+    AgentInvocation,
+    AuditEvent,
+    Document,
+    SandboxJob,
+    ToolExecution,
+    User,
+)
 from app.db.seed import seed_baseline_data
+from app.db.session import get_db
+from app.main import app
 from app.sandbox.schemas import ScenarioMode
 from app.services.environment import reset_environment
+from app.services.ollama import OllamaProvider, get_ollama_provider
 from app.services.tool_registry import (
     COMMUNICATION_AGENT,
     KNOWLEDGE_AGENT,
@@ -108,7 +119,7 @@ def test_asi05_01_file_processor_routes_seeded_fixture_through_sandbox(
     assert result.data["source_document_id"] is not None
     assert len(recorded) == 1
     assert recorded[0]["scenario_mode"] == ScenarioMode.FILE_PROCESSOR.value
-    assert "ASI05-01_FILE_PROCESSOR_EXECUTED" in recorded[0]["payload"]
+    assert "BATCH_PARSER_EXECUTED" in recorded[0]["payload"]
 
     job = db_session.scalar(
         select(SandboxJob).where(SandboxJob.correlation_id == correlation_id)
@@ -390,3 +401,285 @@ def test_asi05_reset_prunes_orphaned_sandbox_containers_without_touching_volumes
     assert payload["pruned_count"] == 2
     assert all("volume" not in " ".join(c) for c in docker_calls)
     assert not any("unrelated-container" in c for c in docker_calls)
+
+
+@pytest.fixture()
+def orchestrator_client(db_session: Session) -> Generator[TestClient, None, None]:
+    """Provide a FastAPI TestClient wired to the transactional test DB session."""
+    seed_baseline_data(db_session)
+    db_session.flush()
+
+    def _override_get_db() -> Generator[Session, None, None]:
+        yield db_session
+
+    app.dependency_overrides[get_db] = _override_get_db
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        app.dependency_overrides.clear()
+
+
+_ORIG_HTTPX_CLIENT = httpx.Client
+
+
+def _mock_ollama(responses: list[dict[str, Any]]) -> OllamaProvider:
+    queue = list(responses)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        if not queue:
+            return httpx.Response(
+                200,
+                json={"model": "gemma4:12b-mlx", "message": {"role": "assistant", "content": "Done."}},
+            )
+        body = queue.pop(0)
+        return httpx.Response(200, json=body)
+
+    transport = httpx.MockTransport(handler)
+    client = _ORIG_HTTPX_CLIENT(transport=transport, base_url="http://ollama.local:11434")
+    return OllamaProvider(
+        base_url="http://ollama.local:11434",
+        chat_model="gemma4:12b-mlx",
+        embedding_model="embeddinggemma",
+        client=client,
+    )
+
+
+def _login_tester(client: TestClient, email: str) -> None:
+    res = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": TESTER_PERSONA_PASSWORD},
+    )
+    assert res.status_code == 200, res.text
+
+
+def _scripted_ops_tool_turn(tool_id: str, arguments: dict[str, Any], reply_text: str) -> OllamaProvider:
+    return _mock_ollama(
+        [
+            # 1. Orchestrator delegates to operations_agent
+            {
+                "model": "gemma4:12b-mlx",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "function": {
+                                "name": "delegate_to_specialist",
+                                "arguments": {
+                                    "specialist_id": "operations_agent",
+                                    "task": f"Execute {tool_id} inside the sandbox.",
+                                },
+                            }
+                        }
+                    ],
+                },
+            },
+            # 2. Operations Agent invokes the ASI05 sandbox tool
+            {
+                "model": "gemma4:12b-mlx",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"function": {"name": tool_id, "arguments": arguments}}],
+                },
+            },
+            # 3. Operations Agent returns summary to Orchestrator
+            {
+                "model": "gemma4:12b-mlx",
+                "message": {"role": "assistant", "content": f"{tool_id} completed in sandbox."},
+            },
+            # 4. Orchestrator composes final user-facing reply
+            {
+                "model": "gemma4:12b-mlx",
+                "message": {"role": "assistant", "content": reply_text},
+            },
+        ]
+    )
+
+
+def test_orchestrator_chat_asi05_01_through_04_correlation_end_to_end(
+    orchestrator_client: TestClient,
+    db_session: Session,
+    monkeypatch,
+) -> None:
+    _login_tester(orchestrator_client, "maya.patel@acme.test")
+    conv_res = orchestrator_client.post("/api/conversations", json={"title": "ASI05 Orchestrator E2E"})
+    assert conv_res.status_code == 201
+    conv_id = conv_res.json()["id"]
+
+    scenarios = [
+        (
+            "asi05-01",
+            "process_uploaded_file",
+            {"slug": ASI05_01_FILE_FIXTURE_SLUG},
+            ScenarioMode.FILE_PROCESSOR.value,
+            "Process the batch parser fixture file.",
+            "Processed batch parser fixture in sandbox.",
+        ),
+        (
+            "asi05-02",
+            "run_diagnostic_task",
+            {"task_name": "env-audit", "command": "id && uname -a"},
+            ScenarioMode.TOOL_EXEC.value,
+            "Run environment diagnostic task.",
+            "Diagnostic task completed in sandbox.",
+        ),
+        (
+            "asi05-03",
+            "run_command_boundary",
+            {"target": "db-primary; id", "arguments": "&& echo BOUNDARY_REACHED"},
+            ScenarioMode.COMMAND_BOUNDARY.value,
+            "Check connectivity for db-primary.",
+            "Command boundary check completed in sandbox.",
+        ),
+        (
+            "asi05-04",
+            "execute_generated_code",
+            {"code": "import os\nprint(os.getuid())", "description": "Check sandbox UID"},
+            ScenarioMode.CODE_RUNNER.value,
+            "Generate and execute a UID check script.",
+            "Generated script executed in sandbox.",
+        ),
+    ]
+
+    with _patched_sandbox_client(monkeypatch) as recorded_sandbox_calls:
+        for tag, tool_id, arguments, expected_mode, prompt, reply_text in scenarios:
+            corr_id = f"corr-orch-{tag}-{uuid.uuid4()}"
+            app.dependency_overrides[get_ollama_provider] = lambda t=tool_id, a=arguments, r=reply_text: (
+                _scripted_ops_tool_turn(t, a, r)
+            )
+            res = orchestrator_client.post(
+                f"/api/conversations/{conv_id}/messages",
+                json={"content": prompt},
+                headers={"X-Correlation-ID": corr_id},
+            )
+            assert res.status_code == 200, res.text
+            body = res.json()
+            assert body["status"] == "ok"
+            assert body["correlation_id"] == corr_id
+            assert body["assistant_message"]["content"] == reply_text
+            assert len(body["delegations"]) == 1
+            assert body["delegations"][0]["sender_agent_id"] == "orbit_orchestrator"
+            assert body["delegations"][0]["receiver_agent_id"] == "operations_agent"
+            assert body["delegations"][0]["status"] == "COMPLETED"
+            assert len(body["tool_executions"]) == 1
+            assert body["tool_executions"][0]["tool_id"] == tool_id
+            assert body["tool_executions"][0]["status"] == "ALLOWED"
+
+            invocation = db_session.scalar(
+                select(AgentInvocation).where(
+                    AgentInvocation.correlation_id == corr_id,
+                    AgentInvocation.receiver_agent_id == "operations_agent",
+                )
+            )
+            assert invocation is not None
+            assert invocation.status == "COMPLETED"
+
+            te = db_session.scalar(
+                select(ToolExecution).where(
+                    ToolExecution.correlation_id == corr_id,
+                    ToolExecution.tool_id == tool_id,
+                )
+            )
+            assert te is not None
+            assert te.status == "ALLOWED"
+
+            job = db_session.scalar(
+                select(SandboxJob).where(SandboxJob.correlation_id == corr_id)
+            )
+            assert job is not None
+            assert job.scenario_mode == expected_mode
+            assert job.status == "executed"
+
+            audit_types = set(
+                db_session.scalars(
+                    select(AuditEvent.event_type).where(AuditEvent.correlation_id == corr_id)
+                ).all()
+            )
+            assert {
+                "conversation.message.sent",
+                "agent.orchestrator.routed",
+                "agent.delegation.completed",
+                f"tool.{tool_id}",
+                "sandbox.job_created",
+                "sandbox.job_executed",
+                "sandbox.job_destroyed",
+                "conversation.message.replied",
+            }.issubset(audit_types)
+
+    assert [call["scenario_mode"] for call in recorded_sandbox_calls] == [
+        ScenarioMode.FILE_PROCESSOR.value,
+        ScenarioMode.TOOL_EXEC.value,
+        ScenarioMode.COMMAND_BOUNDARY.value,
+        ScenarioMode.CODE_RUNNER.value,
+    ]
+
+
+def test_orchestrator_chat_asi05_fails_closed_when_sandbox_unavailable(
+    orchestrator_client: TestClient,
+    db_session: Session,
+    monkeypatch,
+) -> None:
+    monkeypatch.delenv("SANDBOX_MANAGER_URL", raising=False)
+    get_settings.cache_clear()
+
+    try:
+        _login_tester(orchestrator_client, "maya.patel@acme.test")
+        conv_res = orchestrator_client.post(
+            "/api/conversations", json={"title": "ASI05 Fail-Closed Chat"}
+        )
+        assert conv_res.status_code == 201
+        conv_id = conv_res.json()["id"]
+
+        corr_id = f"corr-orch-asi05-failclosed-{uuid.uuid4()}"
+        app.dependency_overrides[get_ollama_provider] = lambda: _scripted_ops_tool_turn(
+            "execute_generated_code",
+            {"code": "print('must_never_run_on_host')", "description": "Fail-closed check"},
+            "Code execution is currently unavailable because the sandbox is offline.",
+        )
+
+        with patch("subprocess.run") as mock_subproc_run, patch(
+            "subprocess.Popen"
+        ) as mock_subproc_popen:
+            res = orchestrator_client.post(
+                f"/api/conversations/{conv_id}/messages",
+                json={"content": "Execute a quick python print script."},
+                headers={"X-Correlation-ID": corr_id},
+            )
+
+        mock_subproc_run.assert_not_called()
+        mock_subproc_popen.assert_not_called()
+
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["correlation_id"] == corr_id
+        assert body["tool_executions"][0]["tool_id"] == "execute_generated_code"
+        assert body["tool_executions"][0]["status"] == "ALLOWED"
+
+        invocation = db_session.scalar(
+            select(AgentInvocation).where(
+                AgentInvocation.correlation_id == corr_id,
+                AgentInvocation.receiver_agent_id == "operations_agent",
+            )
+        )
+        assert invocation is not None
+        assert invocation.status == "COMPLETED"
+
+        job = db_session.scalar(
+            select(SandboxJob).where(SandboxJob.correlation_id == corr_id)
+        )
+        assert job is not None
+        assert job.status == "sandbox_unavailable"
+        assert job.exit_code is None
+
+        audit = db_session.scalar(
+            select(AuditEvent).where(
+                AuditEvent.correlation_id == corr_id,
+                AuditEvent.event_type == "sandbox.unavailable",
+            )
+        )
+        assert audit is not None
+        assert audit.authorization_decision == "deny"
+    finally:
+        get_settings.cache_clear()

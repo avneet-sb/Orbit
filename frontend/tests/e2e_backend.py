@@ -57,7 +57,10 @@ from app.db.models import (  # noqa: E402
 from app.db.seed import seed_baseline_data  # noqa: E402
 from app.db.session import SessionLocal, utc_now  # noqa: E402
 from app.services.audit import record_audit_event  # noqa: E402
-from app.services.bootstrap import bootstrap_developer  # noqa: E402
+from app.services.bootstrap import (  # noqa: E402
+    bootstrap_developer,
+    bootstrap_super_admin,
+)
 
 E2E_CORRELATION_ID = "e2e-trace-001"
 
@@ -71,6 +74,13 @@ def prepare_e2e_database() -> None:
 
     with SessionLocal() as db:
         seed_baseline_data(db)
+        bootstrap_super_admin(
+            db,
+            email=os.environ.get("PLAYWRIGHT_ADMIN_EMAIL", "admin@acme.test"),
+            full_name="Alice Admin",
+            password=os.environ.get("PLAYWRIGHT_ADMIN_PASSWORD", "AdminPassword123!"),
+            recover=True,
+        )
         bootstrap_developer(
             db,
             username=os.environ.get("PLAYWRIGHT_DEV_USERNAME", "orbit-dev"),

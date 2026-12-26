@@ -1,4 +1,5 @@
 import uuid
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,7 +18,7 @@ from app.api.knowledge import router as knowledge_router
 from app.api.memory import router as memory_router
 from app.api.tasks import router as tasks_router
 from app.api.tickets import router as tickets_router
-from app.core.config import get_settings
+from app.core.config import get_settings, validate_startup_security
 from app.services.admin import AdminNotFoundError, AdminValidationError
 from app.services.approvals import (
     ApprovalConflictError,
@@ -56,10 +57,19 @@ from app.services.tickets import (
 
 settings = get_settings()
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Run startup security checks before serving traffic."""
+    validate_startup_security(get_settings())
+    yield
+
+
 app = FastAPI(
     title=f"{settings.orbit_app_name} API",
     description="Internal AI assistant API for Acme Technologies.",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(

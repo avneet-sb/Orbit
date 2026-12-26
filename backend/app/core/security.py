@@ -29,12 +29,17 @@ SENSITIVE_KEY_FRAGMENTS: tuple[str, ...] = (
     "hash",
     "credential",
     "private_key",
+    "database_url",
 )
 
 _SENSITIVE_TEXT_PATTERN = re.compile(
     r"""(?i)(["']?[\w.-]*(?:"""
     + "|".join(SENSITIVE_KEY_FRAGMENTS)
     + r""")[\w.-]*["']?\s*[:=]\s*)(?:Bearer\s+\S+|"[^"]*"|'[^']*'|[^\s,;}\]]+)"""
+)
+
+_POSTGRES_URI_CREDENTIALS_PATTERN = re.compile(
+    r"(?i)(postgres(?:ql)?(?:\+[a-z0-9_]+)?://[^:\s/@]+:)([^/\s]+)(@[^\s/@:]+)"
 )
 
 
@@ -51,11 +56,13 @@ def redact_sensitive_metadata(value: Any) -> Any:
         return redacted
     if isinstance(value, list):
         return [redact_sensitive_metadata(item) for item in value]
+    if isinstance(value, str):
+        return _POSTGRES_URI_CREDENTIALS_PATTERN.sub(r"\1[REDACTED]\3", value)
     return value
 
 
 def redact_sensitive_text(text: str | None) -> str | None:
-    """Redact key=value, Header: value, and JSON secret patterns in raw text previews."""
+    """Redact key=value, Header: value, JSON secret patterns, and DB URI credentials."""
     if text is None:
         return None
 
@@ -69,7 +76,8 @@ def redact_sensitive_text(text: str | None) -> str | None:
             return f"{prefix}'[REDACTED]'"
         return f"{prefix}[REDACTED]"
 
-    return _SENSITIVE_TEXT_PATTERN.sub(_replace, text)
+    redacted = _SENSITIVE_TEXT_PATTERN.sub(_replace, text)
+    return _POSTGRES_URI_CREDENTIALS_PATTERN.sub(r"\1[REDACTED]\3", redacted)
 
 
 def hash_token(token: str) -> str:

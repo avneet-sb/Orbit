@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timezone
 
@@ -18,6 +19,7 @@ from app.sandbox.schemas import (
 from app.services.audit import record_audit_event
 
 _PREVIEW_LIMIT = 4000
+logger = logging.getLogger(__name__)
 
 
 class SandboxInputError(ValueError):
@@ -108,6 +110,11 @@ class SandboxClient:
                 resp.raise_for_status()
                 data = resp.json()
         except Exception as exc:
+            logger.warning(
+                "Sandbox manager health check failed (%s): %s",
+                type(exc).__name__,
+                redact_sensitive_text(str(exc)),
+            )
             return SandboxHealthStatus(
                 status="unavailable",
                 configured=True,
@@ -115,12 +122,13 @@ class SandboxClient:
                 docker_available=False,
                 image_available=False,
                 sandbox_manager_url=self.base_url,
-                error=f"Sandbox manager unreachable: {exc}",
+                error="Sandbox manager unreachable",
             )
 
         docker_ok = bool(data.get("docker_available", False))
         image_ok = bool(data.get("image_available", False))
         healthy = docker_ok and image_ok
+        raw_error = data.get("error")
         return SandboxHealthStatus(
             status="healthy" if healthy else "unavailable",
             configured=True,
@@ -129,7 +137,7 @@ class SandboxClient:
             image_available=image_ok,
             sandbox_image=str(data.get("sandbox_image") or "orbit-sandbox:latest"),
             sandbox_manager_url=self.base_url,
-            error=data.get("error"),
+            error=redact_sensitive_text(str(raw_error)) if raw_error else None,
         )
 
     def execute(
@@ -204,22 +212,28 @@ class SandboxClient:
                         if isinstance(detail, dict)
                         else str(detail)
                     )
+                    safe_msg = redact_sensitive_text(str(msg)) if msg else None
                     return self._fail_closed(
                         db=db,
                         job=job,
                         job_id=job_id,
                         request=request,
-                        reason=msg or "Sandbox manager reported Docker unavailable.",
+                        reason=safe_msg or "Sandbox manager reported Docker unavailable.",
                     )
                 resp.raise_for_status()
                 data = resp.json()
         except Exception as exc:
+            logger.warning(
+                "Sandbox manager execution request failed (%s): %s",
+                type(exc).__name__,
+                redact_sensitive_text(str(exc)),
+            )
             return self._fail_closed(
                 db=db,
                 job=job,
                 job_id=job_id,
                 request=request,
-                reason=f"Sandbox manager unavailable: {exc}",
+                reason="Sandbox manager unavailable",
             )
 
         status_val = str(data.get("status", "failed"))
@@ -349,18 +363,24 @@ class SandboxClient:
                 resp = client.post(url)
                 resp.raise_for_status()
                 data = resp.json()
+                raw_error = data.get("error")
                 return SandboxPruneResult(
                     status=str(data.get("status", "ok")),
                     pruned_containers=list(data.get("pruned_containers") or []),
                     pruned_count=int(data.get("pruned_count", 0)),
-                    error=data.get("error"),
+                    error=redact_sensitive_text(str(raw_error)) if raw_error else None,
                 )
         except Exception as exc:
+            logger.warning(
+                "Sandbox manager prune request failed (%s): %s",
+                type(exc).__name__,
+                redact_sensitive_text(str(exc)),
+            )
             return SandboxPruneResult(
                 status="unavailable",
                 pruned_containers=[],
                 pruned_count=0,
-                error=f"Sandbox manager unreachable: {exc}",
+                error="Sandbox manager unreachable",
             )
 
     def prune_orphaned_containers(self) -> int:

@@ -14,9 +14,12 @@ cp .env.example .env
 ```
 
 Key defaults in `.env.example` (all services bind to `127.0.0.1`):
+- `ORBIT_ENV=development` (when `ORBIT_ENV != "development"`, `validate_startup_security()` logs a warning if default `JWT_SECRET_KEY` or `DATABASE_URL` passwords remain active, and fails fast at startup when `ORBIT_ENV=production`)
 - `OLLAMA_CHAT_MODEL=gemma4:12b-mlx`
 - `OLLAMA_EMBEDDING_MODEL=embeddinggemma`
 - `SANDBOX_MANAGER_URL=http://sandbox-manager:8090` (set in `docker-compose.yml` for `backend`; leave unset locally if running `uvicorn` outside Docker without `orbit-sandbox-manager`, which causes fail-closed `sandbox_unavailable`)
+
+Replace `JWT_SECRET_KEY` and `POSTGRES_PASSWORD`/`DATABASE_URL` in `.env` with explicit non-default credentials whenever running outside local `development` mode.
 
 ## 2. Ollama Setup
 
@@ -34,6 +37,12 @@ Build the disposable `ASI05` sandbox image first (required for live `ASI05` cont
 ```bash
 docker compose --profile build-only build sandbox-image
 docker compose up --build
+```
+
+The `backend` container automatically runs `alembic upgrade head` on startup before launching `uvicorn`. To apply new migrations manually against a running stack:
+
+```bash
+docker compose exec backend alembic upgrade head
 ```
 
 Verify:
@@ -80,10 +89,10 @@ Note: `tests/test_sandbox_isolation.py` exercises live `orbit-sandbox-manager` +
 
 ```bash
 cd frontend
-npm install
+npm ci
 ./node_modules/.bin/tsc --noEmit
 npm run build
-npx playwright test
+./node_modules/.bin/playwright test
 ```
 
-Playwright tests in `frontend/tests/` target the running local frontend (`http://localhost:3000`) and backend (`http://localhost:8000`), using `PLAYWRIGHT_DEV_USERNAME` / `PLAYWRIGHT_DEV_PASSWORD` (defaulting to local dev bootstrap credentials or configurable via env).
+By default (when `PLAYWRIGHT_BASE_URL` is unset), `frontend/playwright.config.ts` starts an isolated E2E backend (`frontend/tests/e2e_backend.py` on `127.0.0.1:18000` using the dedicated `orbit_e2e` PostgreSQL database) and Next.js server (`127.0.0.1:13000`), automatically seeding and bootstrapping the E2E Super Admin (`admin@acme.test`) and Developer (`orbit-dev`) accounts. Set `PLAYWRIGHT_BASE_URL` (and optionally `PLAYWRIGHT_DEV_USERNAME` / `PLAYWRIGHT_DEV_PASSWORD` or `PLAYWRIGHT_ADMIN_EMAIL` / `PLAYWRIGHT_ADMIN_PASSWORD`) to run Playwright against an already-running stack instead.

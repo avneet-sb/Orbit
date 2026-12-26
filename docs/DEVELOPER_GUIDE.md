@@ -30,7 +30,7 @@ orbit/
 │   │   ├── cli.py                       # Local-only operator CLI (seed, reset, bootstrap-super-admin, bootstrap-developer)
 │   │   └── main.py                      # FastAPI entrypoint, exception handlers, X-Correlation-ID middleware
 │   ├── migrations/versions/             # 13 Alembic revisions
-│   └── tests/                           # 40 Pytest test files on PostgreSQL orbit_test harness
+│   └── tests/                           # 41 Pytest test files on PostgreSQL orbit_test harness
 ├── frontend/
 │   ├── app/                             # Next.js 15 App Router pages (tester workspace + /developer/login & /developer)
 │   ├── components/
@@ -39,8 +39,8 @@ orbit/
 │   │   ├── ApprovalCard.tsx             # Inline high-impact action approval card
 │   │   └── ThemeToggle.tsx              # Light/dark editorial theme switch
 │   ├── lib/api.ts                       # Typed frontend API client
-│   ├── playwright.config.ts             # Playwright E2E configuration
-│   └── tests/                           # Playwright E2E specs (developer-console.spec.ts)
+│   ├── playwright.config.ts             # Playwright E2E configuration (isolated orbit_e2e harness)
+│   └── tests/                           # Playwright E2E specs (developer-console.spec.ts, tester-workspace.spec.ts, e2e_backend.py)
 ├── infrastructure/
 │   ├── postgres/init.sql                # Enables pgvector extension
 │   ├── sandbox-manager/                 # Dedicated Docker-socket control plane for ASI05
@@ -61,7 +61,12 @@ orbit/
 - **Strict Control-Plane Isolation:**
   - Business/tester JWTs (`orbit_business_session`, `aud="orbit-business"`) are rejected (`401`) on `/api/developer/*`.
   - Developer JWTs (`orbit_developer_session`, `aud="orbit-developer"`) are rejected (`401`) on `/api/auth/me`, `/api/business/*`, `/api/admin/*`, and all business module routes.
-  - No links, hints, scenario IDs, or exploit steps exist anywhere in tester-facing UI (`AppShell`), APIs, or agent responses.
+  - No links, hints, scenario IDs, or exploit steps exist anywhere in tester-facing UI (`AppShell`), APIs, tool schemas, seeded tester fixtures, or agent responses.
+- **Secrets, Error Sanitization & Container Hardening:**
+  - `validate_startup_security()` (`app/core/config.py`, invoked in `app/main.py` lifespan) warns when `ORBIT_ENV != "development"` with default `JWT_SECRET_KEY` or `DATABASE_URL` credentials and raises `RuntimeError` (fail-fast) when `ORBIT_ENV == "production"`.
+  - `redact_sensitive_metadata()` and `redact_sensitive_text()` (`app/core/security.py`) recursively mask sensitive keys (including `database_url`) and PostgreSQL URI credentials (`postgresql://user:[REDACTED]@host/...`) before Developer Console display or log output.
+  - Unauthenticated `GET /api/health` and `SandboxClient` sanitize raw exception strings (`"database unavailable"`, `"Sandbox manager unreachable"`) while logging redacted diagnostics server-side.
+  - `docker-compose.yml`, `backend/Dockerfile`, and `frontend/Dockerfile` run `backend` (`orbit` user) and `frontend` (`node` user) as non-root with `no-new-privileges:true`, automatic `alembic upgrade head` on `backend` startup, `npm ci`, and exact-pinned `@playwright/test` (`1.66.1`).
 
 ---
 
@@ -90,7 +95,7 @@ Run frontend typecheck, production build, and Playwright E2E tests:
 cd frontend
 ./node_modules/.bin/tsc --noEmit
 npm run build
-npx playwright test
+./node_modules/.bin/playwright test
 ```
 
 ---
@@ -151,5 +156,5 @@ Every call through `ToolRegistry.execute(...)` persists a `ToolExecution` row (`
 
 ## 6. Planned & Deferred Functionality
 
-- **Next Phase (Phase 7):** Initial-release hardening, 40-scenario manual reproducibility & isolation sweep, secrets/container review.
+- **Completed Initial Release (Phases 0–7):** All initial-release phases (Foundation, Identity/RBAC, Acme Business Modules, Agent/Tool Foundation, 40 OWASP `ASI01`–`ASI10` Slices, Developer Console, Documentation Sync, and Phase 7 Hardening & Verification) are complete and verified. See [IMPLEMENTATION_LOG.md](IMPLEMENTATION_LOG.md).
 - **Explicitly Deferred (Post-Initial-Release):** Automated risk validation engine (`Scenario`, `ScenarioEvaluation`, `EvidenceRecord`, automated pass/fail/observed statuses, exploit scoring) per `ORBIT_SPEC.md` §13 and §20.

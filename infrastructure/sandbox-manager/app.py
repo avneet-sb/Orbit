@@ -12,6 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 SANDBOX_IMAGE = "orbit-sandbox:latest"
 CONTAINER_PREFIX = "orbit-sandbox-"
+MANAGER_CONTAINER_NAME = "orbit-sandbox-manager"
+SANDBOX_LABEL = "orbit.sandbox=true"
 MAX_IO_BYTES = 65_536  # 64 KB
 DEFAULT_TIMEOUT_SECONDS = 5
 MAX_TIMEOUT_SECONDS = 10
@@ -230,6 +232,8 @@ def prune_orphaned_containers() -> SandboxPruneResponse:
                 "-a",
                 "--filter",
                 f"name=^/{CONTAINER_PREFIX}",
+                "--filter",
+                f"label={SANDBOX_LABEL}",
                 "--format",
                 "{{.Names}}",
             ],
@@ -249,6 +253,7 @@ def prune_orphaned_containers() -> SandboxPruneResponse:
             line.strip()
             for line in listed.stdout.splitlines()
             if line.strip().startswith(CONTAINER_PREFIX)
+            and line.strip() != MANAGER_CONTAINER_NAME
         ]
         for name in names:
             _destroy_container(name)
@@ -288,7 +293,7 @@ def run_job(request: SandboxJobRequest) -> SandboxJobResponse:
         "--name",
         container_name,
         "--label",
-        "orbit.sandbox=true",
+        SANDBOX_LABEL,
         "--label",
         f"orbit.job_id={request.job_id}",
         "--label",

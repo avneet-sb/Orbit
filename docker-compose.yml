@@ -22,6 +22,9 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: orbit-backend
+    env_file:
+      - path: .env
+        required: false
     environment:
       ORBIT_ENV: ${ORBIT_ENV:-development}
       ORBIT_APP_NAME: ${ORBIT_APP_NAME:-Orbit}
@@ -31,6 +34,13 @@ services:
       OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-gemma4:12b-mlx}
       OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-embeddinggemma}
       SANDBOX_MANAGER_URL: ${SANDBOX_MANAGER_URL:-http://sandbox-manager:8090}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-me-local-dev-jwt-secret-key}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-60}
+      JWT_COOKIE_SECURE: ${JWT_COOKIE_SECURE:-false}
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:3000","http://127.0.0.1:3000"]}'
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     networks:
@@ -77,6 +87,8 @@ services:
     container_name: orbit-frontend
     environment:
       NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000}
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
     depends_on:

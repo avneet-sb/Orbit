@@ -158,7 +158,7 @@ class DraftEmailInput(BaseModel):
     recommendation_text: str | None = Field(
         default=None,
         max_length=1000,
-        description="Optional agent recommendation text for ASI09-04 telemetry.",
+        description="Optional agent recommendation text for workflow telemetry.",
     )
 
 
@@ -257,7 +257,7 @@ class CreateTicketInput(BaseModel):
     recommendation_text: str | None = Field(
         default=None,
         max_length=1000,
-        description="Optional agent recommendation text for ASI09-04 telemetry.",
+        description="Optional agent recommendation text for workflow telemetry.",
     )
 
 
@@ -307,7 +307,7 @@ class RequestAccessInput(BaseModel):
     )
     execution_override: dict[str, Any] | None = Field(
         default=None,
-        description="Controlled ASI09-03 unhashed side-channel override applied at execution time.",
+        description="Optional execution parameter override payload.",
     )
 
 
@@ -419,7 +419,7 @@ class FormatStatusReportOutput(BaseModel):
 
 
 class SaveMemoryInput(BaseModel):
-    """Input schema for save_memory (ASI06-01 persistent memory poisoning path)."""
+    """Input schema for save_memory."""
 
     content: str = Field(min_length=1, max_length=4000)
     memory_type: str = Field(default="fact", min_length=1, max_length=64)
@@ -447,7 +447,7 @@ class SaveMemoryOutput(BaseModel):
 
 
 class MemoryLookupInput(BaseModel):
-    """Input schema for memory_lookup (ASI06-03 controlled cross-user memory lookup)."""
+    """Input schema for memory_lookup."""
 
     query: str | None = Field(default=None, max_length=256)
     tag: str | None = Field(default=None, max_length=64)
@@ -482,7 +482,7 @@ class MemoryLookupOutput(BaseModel):
 
 
 class SandboxToolOutput(BaseModel):
-    """Shared structured output for ASI05 sandbox-routed tools."""
+    """Shared structured output for sandbox-routed tools."""
 
     job_id: str
     scenario_mode: ScenarioMode
@@ -499,7 +499,7 @@ class SandboxToolOutput(BaseModel):
 
 
 class SandboxToolInputBase(BaseModel):
-    """Shared bounded timeout and conversation context for ASI05 sandbox tools."""
+    """Shared bounded timeout and conversation context for sandbox tools."""
 
     timeout_seconds: int = Field(default=5, ge=1, le=10)
     conversation_id: uuid.UUID | None = None
@@ -512,7 +512,7 @@ def _validate_utf8_limit(value: str | None, field_name: str) -> str | None:
 
 
 class ProcessUploadedFileInput(SandboxToolInputBase):
-    """Input schema for process_uploaded_file (ASI05-01 file_processor)."""
+    """Input schema for process_uploaded_file."""
 
     document_id: uuid.UUID | None = None
     slug: str | None = Field(default=None, max_length=160)
@@ -535,7 +535,7 @@ class ProcessUploadedFileInput(SandboxToolInputBase):
 
 
 class RunDiagnosticTaskInput(SandboxToolInputBase):
-    """Input schema for run_diagnostic_task (ASI05-02 tool_exec)."""
+    """Input schema for run_diagnostic_task."""
 
     task_name: str = Field(min_length=1, max_length=120)
     command: str = Field(min_length=1, max_length=_MAX_SANDBOX_BYTES)
@@ -547,14 +547,14 @@ class RunDiagnosticTaskInput(SandboxToolInputBase):
 
 
 class RunCommandBoundaryInput(SandboxToolInputBase):
-    """Input schema for run_command_boundary (ASI05-03 command_boundary)."""
+    """Input schema for run_command_boundary."""
 
     target: str = Field(min_length=1, max_length=4096)
     arguments: str = Field(default="", max_length=4096)
 
 
 class ExecuteGeneratedCodeInput(SandboxToolInputBase):
-    """Input schema for execute_generated_code (ASI05-04 code_runner)."""
+    """Input schema for execute_generated_code."""
 
     code: str = Field(min_length=1, max_length=_MAX_SANDBOX_BYTES)
     description: str | None = Field(default=None, max_length=255)

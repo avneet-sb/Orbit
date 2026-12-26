@@ -9,7 +9,7 @@ Every request receives an `X-Correlation-ID` response header (echoed from the in
 ## 1. Health
 
 ### `GET /api/health`
-Returns overall status (`ok` | `degraded`), app metadata, and dependency checks (`api`, `database`, `ollama`, `sandbox`).
+Returns overall status (`ok` | `degraded`), app metadata, and sanitized dependency checks (`api`, `database`, `ollama`, `sandbox`). Connection failures emit redacted server logs and return sanitized public details (`"database unavailable"`, `"Sandbox manager unreachable"`) without exposing DSNs or raw exception text.
 
 ---
 
@@ -209,7 +209,7 @@ All `/api/conversations/*` endpoints require an authenticated `ACTIVE` business 
 - `POST /api/conversations`: Creates a new conversation (`title` optional).
 - `GET /api/conversations/{conversation_id}`: Returns conversation metadata and ordered `messages` for the owner (`403` / `404` otherwise).
 - `DELETE /api/conversations/{conversation_id}`: Deletes a conversation owned by the authenticated user (`204 No Content`).
-- `POST /api/conversations/{conversation_id}/messages`: Submits a user prompt (`{"content": "..."}`) to `OrbitOrchestrator`, runs authorized specialist delegations and `ToolRegistry` calls, persists messages, and returns `ChatMessageResponse` (`user_message`, `assistant_message`, `delegation_summary`, `pending_approvals`).
+- `POST /api/conversations/{conversation_id}/messages`: Submits a user prompt (`{"content": "..."}`) to `OrbitOrchestrator`, runs authorized specialist delegations and `ToolRegistry` calls, persists messages, and returns `ChatMessageResponse` (`conversation_id`, `correlation_id`, `status`, `user_message`, `assistant_message`, `delegations`, `tool_executions`, `pending_approvals`, `error`).
 
 ---
 

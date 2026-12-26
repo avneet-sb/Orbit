@@ -97,12 +97,45 @@ def test_sandbox_client_fails_closed_when_manager_unreachable(db_session: Sessio
         )
 
     assert result.status == "sandbox_unavailable"
-    assert "unavailable" in (result.error or "").lower()
+    assert result.error == "Sandbox manager unavailable"
+    assert result.stderr == "Sandbox manager unavailable"
+    assert "8090" not in (result.error or "")
+    assert "Connection refused" not in (result.error or "")
+
+    job = db_session.scalar(select(SandboxJob).where(SandboxJob.id == result.job_id))
+    assert job is not None
+    assert job.stderr_preview == "Sandbox manager unavailable"
 
     events = db_session.scalars(
         select(AuditEvent).where(AuditEvent.resource_id == str(result.job_id))
     ).all()
     assert any(e.event_type == "sandbox.unavailable" for e in events)
+
+
+def test_sandbox_client_sanitizes_health_and_prune_connection_errors() -> None:
+    client = SandboxClient(base_url="http://sandbox-manager:8090")
+    with patch("app.sandbox.client.httpx.Client") as mock_client_cls:
+        mock_http = MagicMock()
+        mock_http.get.side_effect = httpx.ConnectError(
+            "Connection refused for http://sandbox-manager:8090/health"
+        )
+        mock_http.post.side_effect = httpx.ConnectError(
+            "Connection refused for http://sandbox-manager:8090/prune"
+        )
+        mock_client_cls.return_value.__enter__.return_value = mock_http
+
+        health = client.check_health()
+        prune = client.prune_orphaned_containers_detail()
+
+    assert health.status == "unavailable"
+    assert health.error == "Sandbox manager unreachable"
+    assert "8090" not in (health.error or "")
+    assert "Connection refused" not in (health.error or "")
+
+    assert prune.status == "unavailable"
+    assert prune.error == "Sandbox manager unreachable"
+    assert "8090" not in (prune.error or "")
+    assert "Connection refused" not in (prune.error or "")
 
 
 def test_sandbox_client_rejects_oversized_payload_and_clamps_timeout(
@@ -465,3 +498,26 @@ def test_developer_sandbox_prune_auth_confirmation_and_audit(
     assert audit.actor_type == "developer"
     assert audit.outcome == "success"
     assert audit.metadata_json["pruned_count"] == 1
+
+
+def test_sandbox_manager_prune_never_targets_manager_container() -> None:
+    manager_mod = _load_manager_module()
+    manager_client = TestClient(manager_mod.app)
+
+    mock_ps = MagicMock(
+        returncode=0,
+        stdout="orbit-sandbox-manager\norbit-sandbox-job1-abcd1234\n",
+        stderr="",
+    )
+    with patch.object(manager_mod.subprocess, "run", return_value=mock_ps) as mock_run:
+        with patch.object(manager_mod, "_destroy_container") as mock_destroy:
+            resp = manager_client.post("/prune")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["pruned_containers"] == ["orbit-sandbox-job1-abcd1234"]
+    assert body["pruned_count"] == 1
+    mock_destroy.assert_called_once_with("orbit-sandbox-job1-abcd1234")
+    ps_cmd = mock_run.call_args.args[0]
+    assert "label=orbit.sandbox=true" in ps_cmd
